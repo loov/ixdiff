@@ -1,6 +1,9 @@
 package fndiff
 
-import "sort"
+import (
+	"cmp"
+	"slices"
+)
 
 // Op is the kind of a diff edit.
 type Op int
@@ -38,13 +41,13 @@ func ResolveLines(edits []Edit, oldAddrs, newAddrs []uint64) []Line {
 	for i, e := range edits {
 		switch e.Op {
 		case OpDelete:
-			lines[i] = Line{e.Op, oldAddrs[oi], 0, e.Text}
+			lines[i] = Line{Op: e.Op, OldAddr: oldAddrs[oi], Text: e.Text}
 			oi++
 		case OpInsert:
-			lines[i] = Line{e.Op, 0, newAddrs[ni], e.Text}
+			lines[i] = Line{Op: e.Op, NewAddr: newAddrs[ni], Text: e.Text}
 			ni++
 		default:
-			lines[i] = Line{e.Op, oldAddrs[oi], newAddrs[ni], e.Text}
+			lines[i] = Line{Op: e.Op, OldAddr: oldAddrs[oi], NewAddr: newAddrs[ni], Text: e.Text}
 			oi, ni = oi+1, ni+1
 		}
 	}
@@ -85,7 +88,9 @@ func appendDiff(edits []Edit, a, b []string) []Edit {
 		edits = append(edits, Edit{OpEqual, line})
 	}
 	midA, midB := a[prefix:len(a)-suffix], b[prefix:len(b)-suffix]
-	if len(midA)*len(midB) <= maxLCSCells {
+	// An empty side needs no table; otherwise the table has
+	// (n+1)*(m+1) cells.
+	if len(midA) == 0 || len(midB) == 0 || (len(midA)+1)*(len(midB)+1) <= maxLCSCells {
 		edits = appendLCS(edits, midA, midB)
 	} else {
 		edits = appendAnchored(edits, midA, midB)
@@ -150,7 +155,7 @@ func LongestIncreasing(values []int) []int {
 	var tails []int
 	prev := make([]int, len(values))
 	for i, v := range values {
-		k := sort.Search(len(tails), func(k int) bool { return values[tails[k]] >= v })
+		k, _ := slices.BinarySearchFunc(tails, v, func(t, v int) int { return cmp.Compare(values[t], v) })
 		prev[i] = -1
 		if k > 0 {
 			prev[i] = tails[k-1]
@@ -173,13 +178,17 @@ func LongestIncreasing(values []int) []int {
 }
 
 // appendLCS appends a minimal edit script built from a longest-common-
-// subsequence table. Deletes are emitted before inserts at each
-// divergence point, matching conventional unified diff order.
+// subsequence table. Where deleting and inserting keep an equally long
+// common subsequence, the delete is emitted first, as in unified diffs;
+// a hunk can still interleave deletes and inserts.
 func appendLCS(edits []Edit, a, b []string) []Edit {
 	n, m := len(a), len(b)
 	// lcs[i*(m+1)+j] is the LCS length of a[i:] and b[j:].
 	stride := m + 1
-	lcs := make([]int32, (n+1)*stride)
+	var lcs []int32
+	if n > 0 && m > 0 {
+		lcs = make([]int32, (n+1)*stride)
+	}
 	for i := n - 1; i >= 0; i-- {
 		for j := m - 1; j >= 0; j-- {
 			if a[i] == b[j] {
