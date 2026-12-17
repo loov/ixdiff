@@ -524,3 +524,45 @@ func TestNormalize_S390XTruncatedOffset(t *testing.T) {
 		t.Errorf("with Ref: target = %d, want 4 (the RET)", got[0].Target)
 	}
 }
+
+// TestNormalize_PairTrackingClearedOnWrite checks that a register
+// holding a partial address stops being tracked once any instruction
+// overwrites it, not only when it is the last operand; otherwise an
+// ordinary field offset off the reloaded register would be masked.
+func TestNormalize_PairTrackingClearedOnWrite(t *testing.T) {
+	tests := []struct {
+		name string
+		mid  norm.Inst
+		want string
+	}{
+		{"untouched", norm.Inst{Op: "MOVD", Text: "MOVD R7, R8"}, "MOVD <lo12>(R1), R4"},
+		{"load pair", norm.Inst{Op: "LDP", Text: "LDP (R3), (R1, R2)"}, "MOVD 24(R1), R4"},
+		{"post-index", norm.Inst{Op: "LDR", Text: "MOVD.P 8(R1), R5"}, "MOVD 24(R1), R4"},
+		{"pre-index", norm.Inst{Op: "STR", Text: "MOVD.W R5, 8(R1)"}, "MOVD 24(R1), R4"},
+		{"call", norm.Inst{Op: "BL", Text: "CALL runtime.f(SB)", Call: true}, "MOVD 24(R1), R4"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.mid.Addr, tt.mid.Len = 0x2004, 4
+			insts := []norm.Inst{
+				{Addr: 0x2000, Len: 4, Op: "ADRP", Text: "ADRP 4096(PC), R1"},
+				tt.mid,
+				{Addr: 0x2008, Len: 4, Op: "LDR", Text: "MOVD 24(R1), R4"},
+			}
+			got := norm.Normalize("main.f", insts, norm.Options{})
+			if got[2] != tt.want {
+				t.Errorf("after %q: got %q, want %q", tt.mid.Text, got[2], tt.want)
+			}
+		})
+	}
+
+	// ppc64 update forms write the base register back.
+	insts := []norm.Inst{
+		{Addr: 0x1000, Len: 4, Op: "ADDIS", Text: "ADDIS $0,$26,R5"},
+		{Addr: 0x1004, Len: 4, Op: "MOVDU", Text: "MOVDU R6,8(R5)"},
+		{Addr: 0x1008, Len: 4, Op: "MOVD", Text: "MOVD 16(R5),R7"},
+	}
+	if got := norm.Normalize("main.f", insts, norm.Options{}); got[2] != "MOVD 16(R5), R7" {
+		t.Errorf("after MOVDU: got %q, want MOVD 16(R5), R7", got[2])
+	}
+}

@@ -114,7 +114,7 @@ func NormalizeLines(name string, insts []Inst, opts Options) []Line {
 		for j, arg := range args {
 			args[j] = n.arg(in, strings.TrimPrefix(arg, " "), adrp)
 		}
-		dest := args[len(args)-1]
+		dest := lastOperand(rest)
 		switch in.Op {
 		case "ADRP", "AUIPC", "PCALAU12I":
 			// R0 is the loong64 hardwired zero register: a PCALAU12I
@@ -132,11 +132,63 @@ func NormalizeLines(name string, insts []Inst, opts Options) []Line {
 				delete(adrp, dest)
 			}
 		default:
-			delete(adrp, dest)
+			untrackWrites(adrp, in, op, rest)
 		}
 		lines[i] = Line{Text: op + " " + strings.Join(args, ", "), Target: n.target}
 	}
 	return lines
+}
+
+// lastOperand returns the last operand of rest, keeping a
+// parenthesized register list like LDP's "(R1, R2)" whole.
+func lastOperand(rest string) string {
+	depth := 0
+	for i := len(rest) - 1; i >= 0; i-- {
+		switch rest[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+		case ',':
+			if depth == 0 {
+				return strings.TrimPrefix(rest[i+1:], " ")
+			}
+		}
+	}
+	return rest
+}
+
+// trackedReg matches the general registers a partial address can be
+// tracked in.
+var trackedReg = regexp.MustCompile(`\b[RX]\d+\b`)
+
+// untrackWrites stops tracking every register an instruction may
+// overwrite: all of them across a call, every register named by a
+// writeback form (arm .P and .W, ppc64 update forms ending in U), and
+// otherwise the registers of the destination unless it is a memory
+// operand. Untracking too much only leaves a later reuse of the base
+// unresolved, and Go code reloads the base for every reference.
+func untrackWrites(adrp map[string]uint64, in Inst, op, rest string) {
+	if isCall(in, op) {
+		clear(adrp)
+		return
+	}
+	scope := lastOperand(rest)
+	if strings.HasSuffix(op, ".P") || strings.HasSuffix(op, ".W") || strings.HasSuffix(op, "U") {
+		scope = rest
+	} else if strings.Contains(scope, "(") && !strings.Contains(scope, ",") {
+		return
+	}
+	for _, reg := range trackedReg.FindAllString(scope, -1) {
+		delete(adrp, reg)
+	}
+}
+
+// isCall reports whether in calls a subroutine. Inst.Call is set by the
+// decoder; the rendered mnemonic covers instructions built elsewhere.
+func isCall(in Inst, op string) bool {
+	base, _, _ := strings.Cut(op, ".")
+	return in.Call || base == "CALL" || base == "BL" || base == "BLX"
 }
 
 // Render substitutes each line's label slot using labelOf, which maps
