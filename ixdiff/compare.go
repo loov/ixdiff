@@ -112,7 +112,8 @@ type Options struct {
 	MaskSP bool
 }
 
-// Diff is the result of comparing two binaries.
+// Diff is the result of comparing two binaries. It refers to both
+// binaries, which must stay open while [Diff.Lines] is used.
 type Diff struct {
 	old, new *Binary
 	norm     norm.Options
@@ -129,11 +130,18 @@ type Diff struct {
 // instruction-level edit script. It errors when the binaries target
 // different architectures, when only one of them is a Go compile
 // archive (which has no memory layout, so its call targets do not
-// resolve like the linked binary's), or when code fails to decode. A nil opts selects
+// resolve like the linked binary's), or when code fails to decode.
+// Both binaries must stay open while the comparison runs and while the
+// returned Diff is used. A nil opts selects
 // the defaults.
 func Compare(old, new *Binary, opts *Options) (*Diff, error) {
 	if opts == nil {
 		opts = &Options{}
+	}
+	for _, b := range []*Binary{old, new} {
+		if b.closed.Load() {
+			return nil, fmt.Errorf("%s: binary is closed", b.path)
+		}
 	}
 	if old.obj.Arch != new.obj.Arch {
 		return nil, fmt.Errorf("architecture mismatch: old is %s, new is %s", old.obj.Arch, new.obj.Arch)
@@ -248,14 +256,21 @@ func (d *Diff) OpDelta() OpCount {
 // descending |size delta|.
 func (d *Diff) Packages() []PackageDelta { return PackageDeltas(d.pairs) }
 
-// Lines returns the edit script of a pair: the retained analysis for
-// changed pairs, a full all-insert or all-delete listing for added and
-// removed ones (decoded on demand, hence the error), and nil for
-// identical and relocation-only pairs.
+// Lines returns the edit script of a pair, which must be one of
+// [Diff.Pairs]: the retained analysis for changed pairs, a full
+// all-insert or all-delete listing for added and removed ones, and nil
+// for identical and relocation-only pairs. Added and removed listings
+// are decoded on demand, so they need the binaries open. The slice
+// returned for a changed pair is shared and must not be modified. It
+// errors for a pair that does not belong to d.
 func (d *Diff) Lines(p Pair) ([]Line, error) {
 	switch p.State {
 	case Changed:
-		return d.lines[p.Name], nil
+		lines, ok := d.lines[p.Name]
+		if !ok || p.Old == nil || p.Old.bin != d.old {
+			return nil, fmt.Errorf("pair %s is not a changed pair of this diff", p.Name)
+		}
+		return lines, nil
 	case Added, Removed:
 		return d.listing(p)
 	}
@@ -270,7 +285,10 @@ func (d *Diff) listing(p Pair) ([]Line, error) {
 	if p.State == Removed {
 		fn, bin, op = p.Old, d.old, fndiff.OpDelete
 	}
-	insts, err := bin.obj.Disassemble(fn.obj)
+	if fn == nil || fn.bin != bin {
+		return nil, fmt.Errorf("pair %s is not a %v pair of this diff", p.Name, p.State)
+	}
+	insts, err := bin.disassemble(fn.obj)
 	if err != nil {
 		return nil, fmt.Errorf("disassembling %s: %w", p.Name, err)
 	}

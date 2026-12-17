@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -427,5 +428,61 @@ func TestBinary_GoArchiveHasNoPadding(t *testing.T) {
 	}
 	if _, ok := bin.Func("p.Add"); !ok {
 		t.Error("Func(p.Add) not found in archive")
+	}
+}
+
+// TestBinary_DecodingAfterCloseErrors checks that decoding through a
+// closed Binary returns an error instead of reading the released
+// mapping.
+func TestBinary_DecodingAfterCloseErrors(t *testing.T) {
+	oldBin, newBin := open(t, base), open(t, noinline)
+	d, err := ixdiff.Compare(oldBin, newBin, nil)
+	if err != nil {
+		t.Fatalf("Compare: %v", err)
+	}
+	i := slices.IndexFunc(d.Pairs(), func(p ixdiff.Pair) bool { return p.State == ixdiff.Added })
+	if i < 0 {
+		t.Fatal("no added pair")
+	}
+	added := d.Pairs()[i]
+	if err := newBin.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if _, err := d.Lines(added); err == nil {
+		t.Errorf("Lines(%s) after Close: want error", added.Name)
+	}
+	if _, err := added.New.Text(); err == nil {
+		t.Errorf("Text(%s) after Close: want error", added.Name)
+	}
+	if _, err := added.New.Stats(); err == nil {
+		t.Errorf("Stats(%s) after Close: want error", added.Name)
+	}
+	if _, err := ixdiff.Compare(oldBin, newBin, nil); err == nil {
+		t.Error("Compare with a closed binary: want error")
+	}
+}
+
+// TestDiff_LinesRejectsForeignPairs checks that Lines reports pairs
+// that did not come from the Diff instead of misreading them.
+func TestDiff_LinesRejectsForeignPairs(t *testing.T) {
+	d := compare(t, base, noinline)
+	for _, p := range []ixdiff.Pair{
+		{Name: "main.nope", State: ixdiff.Changed},
+		{Name: "main.nope", State: ixdiff.Added},
+		{Name: "main.nope", State: ixdiff.Removed},
+	} {
+		if lines, err := d.Lines(p); err == nil {
+			t.Errorf("Lines(%v pair without sides) = %d lines, nil error; want error", p.State, len(lines))
+		}
+	}
+
+	other := compare(t, base, noinline)
+	i := slices.IndexFunc(other.Pairs(), func(p ixdiff.Pair) bool { return p.State == ixdiff.Added })
+	if i < 0 {
+		t.Fatal("no added pair")
+	}
+	if _, err := d.Lines(other.Pairs()[i]); err == nil {
+		t.Error("Lines(added pair of another Diff): want error")
 	}
 }

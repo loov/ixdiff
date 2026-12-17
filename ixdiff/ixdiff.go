@@ -22,18 +22,22 @@
 package ixdiff
 
 import (
+	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/loov/disasm/objfile"
 	"github.com/loov/ixdiff/internal/norm"
 )
 
 // Binary is a loaded binary, backed by a read-only memory mapping of
-// the file. Close releases the mapping; Func.Code slices become
-// invalid afterwards.
+// the file. Everything that reads code needs the mapping: Func.Code,
+// the decoding Func methods, Compare, and Diff.Lines for added and
+// removed pairs. Keep the binary open while any of them is in use.
 type Binary struct {
-	path string
-	obj  *objfile.Binary
+	path   string
+	obj    *objfile.Binary
+	closed atomic.Bool
 
 	// once guards the lazily built function views below.
 	once   sync.Once
@@ -52,8 +56,22 @@ func Open(path string) (*Binary, error) {
 	return &Binary{path: path, obj: obj}, nil
 }
 
-// Close releases the binary's file mapping.
-func (b *Binary) Close() error { return b.obj.Close() }
+// Close releases the binary's file mapping. Afterwards Func.Code
+// slices are invalid, and decoding through the binary (Func.Text,
+// Func.Stats and the like, Compare, Diff.Lines for added and removed
+// pairs) returns an error. Close must not run concurrently with those.
+func (b *Binary) Close() error {
+	b.closed.Store(true)
+	return b.obj.Close()
+}
+
+// disassemble decodes fn, or errors once the binary is closed.
+func (b *Binary) disassemble(fn *objfile.Func) ([]norm.Inst, error) {
+	if b.closed.Load() {
+		return nil, fmt.Errorf("%s: binary is closed", b.path)
+	}
+	return b.obj.Disassemble(fn)
+}
 
 // Object returns the underlying object file. It shares b's mapping and
 // is valid only until b is closed.
@@ -156,7 +174,10 @@ func (b *Binary) layout() (text int64, pad Padding) {
 	return text, pad
 }
 
-// Func is a single function inside a binary.
+// Func is a single function inside a binary. Its methods read the
+// binary's mapping, so they need the [Binary] open. A *Func from
+// [Binary.Funcs], [Binary.Func] or a [Pair] is shared: do not modify
+// its fields.
 type Func struct {
 	Name    string
 	Package string // the package part of Name, e.g. "net/url"
@@ -251,7 +272,7 @@ func (f *Func) Stats() (Stats, error) {
 
 // decode disassembles the function.
 func (f *Func) decode() ([]norm.Inst, error) {
-	return f.bin.obj.Disassemble(f.obj)
+	return f.bin.disassemble(f.obj)
 }
 
 // ops extracts the mnemonics of insts, skipping BYTE pseudo-
