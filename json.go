@@ -56,30 +56,11 @@ type jsonDiffLine struct {
 	Text    string `json:"text"`
 }
 
-// opNames maps edit kinds to their JSON names.
-var opNames = map[ixdiff.EditOp]string{
-	ixdiff.Equal:  "equal",
-	ixdiff.Delete: "delete",
-	ixdiff.Insert: "insert",
-}
-
 // writeJSONSummary emits the summary report as one JSON object. With
 // --all every ranked function carries its diff (changed) or full
 // listing (added, removed).
 func (c *cmdDiff) writeJSONSummary(w io.Writer, arch string, d *ixdiff.Diff, pairs []ixdiff.Pair) error {
-	counts := map[ixdiff.State]int{}
-	var sizeDelta int64
-	spillDelta, slotDelta := 0, 0
-	totalOps := ixdiff.OpCount{}
-	for _, p := range pairs {
-		counts[p.State]++
-		sizeDelta += p.SizeDelta
-		spillDelta += p.SpillDelta
-		slotDelta += p.SlotDelta
-		totalOps.Add(p.OpDelta)
-	}
-	totalOps.Compact()
-
+	sum := ixdiff.Summarize(pairs)
 	ranked := rankPairs(pairs, c.top, c.sortBy, c.stateSet)
 	funcs := make([]jsonFuncReport, 0, len(ranked))
 	for _, p := range ranked {
@@ -98,16 +79,16 @@ func (c *cmdDiff) writeJSONSummary(w io.Writer, arch string, d *ixdiff.Diff, pai
 		New:  c.newPath,
 		Arch: arch,
 		Counts: jsonCounts{
-			Identical:   counts[ixdiff.Identical],
-			Changed:     counts[ixdiff.Changed],
-			Relocations: counts[ixdiff.RelocationOnly],
-			Added:       counts[ixdiff.Added],
-			Removed:     counts[ixdiff.Removed],
+			Identical:   sum.Counts[ixdiff.Identical],
+			Changed:     sum.Counts[ixdiff.Changed],
+			Relocations: sum.Counts[ixdiff.RelocationOnly],
+			Added:       sum.Counts[ixdiff.Added],
+			Removed:     sum.Counts[ixdiff.Removed],
 		},
-		SizeDelta:  sizeDelta,
-		SpillDelta: spillDelta,
-		SlotDelta:  slotDelta,
-		OpDelta:    totalOps,
+		SizeDelta:  sum.SizeDelta,
+		SpillDelta: sum.SpillDelta,
+		SlotDelta:  sum.SlotDelta,
+		OpDelta:    sum.Ops,
 		Packages:   cappedPackages(pairs),
 		Functions:  funcs,
 	})
@@ -166,7 +147,7 @@ func funcReport(p ixdiff.Pair, lines []ixdiff.Line, withStats, withDiff bool) js
 	if withDiff {
 		for _, l := range lines {
 			r.Diff = append(r.Diff, jsonDiffLine{
-				Op:      opNames[l.Op],
+				Op:      l.Op.String(),
 				OldAddr: l.OldAddr,
 				NewAddr: l.NewAddr,
 				Text:    l.Text,

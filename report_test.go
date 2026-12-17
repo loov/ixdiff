@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -266,5 +267,17 @@ func TestRankPairs_KeepsZeroDeltaChanges(t *testing.T) {
 	}
 	if got := rankPairs(pairs, 10, "size", map[ixdiff.State]bool{ixdiff.Changed: true, ixdiff.RelocationOnly: true}); len(got) != 2 {
 		t.Errorf("--state changed kept %d pairs, want the 2 changed ones", len(got))
+	}
+}
+
+func TestWriteSummary_LabelsPackagelessRow(t *testing.T) {
+	pairs := []ixdiff.Pair{
+		{Name: "x_cgo_init", State: ixdiff.Changed, SizeDelta: 4},
+		{Name: "main.f", State: ixdiff.Changed, SizeDelta: 2},
+	}
+	var out strings.Builder
+	writeSummary(&out, pairs, 10, "size", nil)
+	if !regexp.MustCompile(`(?m)^ +\+4 .* \(no package\)$`).MatchString(out.String()) {
+		t.Errorf("package table lacks a labeled row for package-less symbols:\n%s", out.String())
 	}
 }

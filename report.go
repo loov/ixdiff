@@ -50,33 +50,22 @@ func cappedPackages(pairs []ixdiff.Pair) []ixdiff.PackageDelta {
 	return rollup
 }
 
-// writeSummary prints the overall comparison: pair counts, total size
-// delta, the aggregated opcode delta, and the top-N changed functions.
+// writeSummary prints the overall comparison of pairs: the count per
+// state, the total size, spill, and stack-slot deltas, the aggregated
+// opcode delta, the package table, and the ranking table of writeTop.
 func writeSummary(w io.Writer, pairs []ixdiff.Pair, top int, sortBy string, states map[ixdiff.State]bool) {
-	counts := map[ixdiff.State]int{}
-	var sizeDelta int64
-	spillDelta, slotDelta := 0, 0
-	totalOps := ixdiff.OpCount{}
-	for _, p := range pairs {
-		counts[p.State]++
-		sizeDelta += p.SizeDelta
-		spillDelta += p.SpillDelta
-		slotDelta += p.SlotDelta
-		totalOps.Add(p.OpDelta)
-	}
-	totalOps.Compact()
-
+	sum := ixdiff.Summarize(pairs)
 	fmt.Fprintf(w, "functions: %d identical, %d changed (+%d relocations), %d added, %d removed\n",
-		counts[ixdiff.Identical], counts[ixdiff.Changed], counts[ixdiff.RelocationOnly],
-		counts[ixdiff.Added], counts[ixdiff.Removed])
-	fmt.Fprintf(w, "total text size delta: %+d bytes\n", sizeDelta)
-	fmt.Fprintf(w, "total spill delta: %+d registers moved\n", spillDelta)
-	fmt.Fprintf(w, "total stack traffic delta: %+d 8-byte slots\n", slotDelta)
+		sum.Counts[ixdiff.Identical], sum.Counts[ixdiff.Changed], sum.Counts[ixdiff.RelocationOnly],
+		sum.Counts[ixdiff.Added], sum.Counts[ixdiff.Removed])
+	fmt.Fprintf(w, "total text size delta: %+d bytes\n", sum.SizeDelta)
+	fmt.Fprintf(w, "total spill delta: %+d registers moved\n", sum.SpillDelta)
+	fmt.Fprintf(w, "total stack traffic delta: %+d 8-byte slots\n", sum.SlotDelta)
 
-	if len(totalOps) > 0 {
+	if len(sum.Ops) > 0 {
 		fmt.Fprintf(w, "\ninstruction delta by opcode:\n")
-		for _, op := range sortedOps(totalOps) {
-			fmt.Fprintf(w, "  %+6d %s\n", totalOps[op], op)
+		for _, op := range sortedOps(sum.Ops) {
+			fmt.Fprintf(w, "  %+6d %s\n", sum.Ops[op], op)
 		}
 	}
 
@@ -85,8 +74,9 @@ func writeSummary(w io.Writer, pairs []ixdiff.Pair, top int, sortBy string, stat
 		fmt.Fprintf(w, "  %10s %8s %8s %8s %8s %6s %8s  %s\n",
 			"bytes", "insts", "spills", "slots", "changed", "added", "removed", "package")
 		for _, d := range rollup {
+			name := cmp.Or(d.Name, "(no package)")
 			fmt.Fprintf(w, "  %+10d %+8d %+8d %+8d %8d %6d %8d  %s\n",
-				d.SizeDelta, d.InstDelta, d.SpillDelta, d.SlotDelta, d.Changed, d.Added, d.Removed, d.Name)
+				d.SizeDelta, d.InstDelta, d.SpillDelta, d.SlotDelta, d.Changed, d.Added, d.Removed, name)
 		}
 	}
 
@@ -239,7 +229,7 @@ func writeHunks(w io.Writer, lines []ixdiff.Line, pal palette) {
 			if e, ok := emphasized[&hunk[i]]; ok {
 				text = e
 			}
-			line := fmt.Sprintf("%c%x: %s", " -+"[hunk[i].Op], lineAddr(hunk[i]), text)
+			line := fmt.Sprintf("%c%x: %s", hunk[i].Op.Marker(), lineAddr(hunk[i]), text)
 			switch hunk[i].Op {
 			case ixdiff.Delete:
 				line = pal.paint(pal.del, line)
