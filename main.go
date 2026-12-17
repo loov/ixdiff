@@ -223,18 +223,9 @@ func (c *cmdDiff) Execute(ctx context.Context) error {
 		return err
 	}
 
-	if c.blocks && (c.all || len(c.fns) > 0) {
-		// The blocks renderer decodes and normalizes functions itself,
-		// which needs the raw object files.
-		if c.objOld, err = objfile.Open(c.oldPath); err != nil {
-			return fmt.Errorf("opening old binary: %w", err)
-		}
-		defer c.objOld.Close()
-		if c.objNew, err = objfile.Open(c.newPath); err != nil {
-			return fmt.Errorf("opening new binary: %w", err)
-		}
-		defer c.objNew.Close()
-	}
+	// The blocks renderer decodes and normalizes functions itself,
+	// which needs the raw object files.
+	c.objOld, c.objNew = old.Object(), new.Object()
 
 	pairs := d.Pairs()
 

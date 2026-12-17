@@ -55,6 +55,10 @@ func Open(path string) (*Binary, error) {
 // Close releases the binary's file mapping.
 func (b *Binary) Close() error { return b.obj.Close() }
 
+// Object returns the underlying object file. It shares b's mapping and
+// is valid only until b is closed.
+func (b *Binary) Object() *objfile.Binary { return b.obj }
+
 // Path returns the path the binary was opened from.
 func (b *Binary) Path() string { return b.path }
 

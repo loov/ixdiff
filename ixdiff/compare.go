@@ -259,10 +259,7 @@ func (d *Diff) listing(p Pair) ([]Line, error) {
 	if err != nil {
 		return nil, fmt.Errorf("disassembling %s: %w", p.Name, err)
 	}
-	opts := d.norm
-	opts.IsAddr = bin.obj.Contains
-	opts.DataSym = bin.obj.DataSym
-	normalized := norm.Normalize(fn.Name, insts, opts)
+	normalized := norm.Normalize(fn.Name, insts, d.norm.For(bin.obj))
 	edits := make([]fndiff.Edit, len(normalized))
 	for i, text := range normalized {
 		edits[i] = fndiff.Edit{Op: op, Text: text}
@@ -367,12 +364,9 @@ func analyze(pairs []*fndiff.Pair, old, new *Binary, limit int, opts norm.Option
 				slotDelta:  newSlots - oldSlots,
 			}
 			if p.State == fndiff.StateChanged {
-				oldOpts, newOpts := opts, opts
-				oldOpts.IsAddr, newOpts.IsAddr = oldObj.Contains, newObj.Contains
-				oldOpts.DataSym, newOpts.DataSym = oldObj.DataSym, newObj.DataSym
 				oldLines, newLines := fndiff.AlignLabels(
-					norm.NormalizeLines(p.Old.Name, oldInsts, oldOpts),
-					norm.NormalizeLines(p.New.Name, newInsts, newOpts))
+					norm.NormalizeLines(p.Old.Name, oldInsts, opts.For(oldObj)),
+					norm.NormalizeLines(p.New.Name, newInsts, opts.For(newObj)))
 				// Relocation-only pairs need no edit script, and most
 				// pairs of a large binary are that: keeping an edit per
 				// instruction for all of them until the loop ends would
@@ -406,8 +400,7 @@ func bodySimilar(old, new *Binary, opts norm.Options) func(oldF, newF *objfile.F
 	// pure rename compares equal.
 	normalized := func(bin *Binary) func(*objfile.Func) []string {
 		memo := map[*objfile.Func][]string{}
-		opts := opts
-		opts.IsAddr, opts.DataSym = bin.obj.Contains, bin.obj.DataSym
+		opts := opts.For(bin.obj)
 		return func(f *objfile.Func) []string {
 			lines, ok := memo[f]
 			if !ok {

@@ -181,11 +181,8 @@ func (c *cmdDiff) writeFuncBlocks(w io.Writer, p ixdiff.Pair) error {
 	if err != nil {
 		return fmt.Errorf("disassembling new %s: %w", p.Name, err)
 	}
-	oldOpts, newOpts := opts, opts
-	oldOpts.IsAddr, newOpts.IsAddr = old.Contains, new.Contains
-	oldOpts.DataSym, newOpts.DataSym = old.DataSym, new.DataSym
-	oldNL := norm.NormalizeLines(oldF.Name, oldInsts, oldOpts)
-	newNL := norm.NormalizeLines(newF.Name, newInsts, newOpts)
+	oldNL := norm.NormalizeLines(oldF.Name, oldInsts, opts.For(old))
+	newNL := norm.NormalizeLines(newF.Name, newInsts, opts.For(new))
 	oldLines, newLines := fndiff.AlignLabels(oldNL, newNL)
 
 	oldBlocks := splitBlocks(oldLines, norm.Addrs(oldInsts), targetSet(oldNL), blockEnds(oldNL, oldInsts))

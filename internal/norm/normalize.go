@@ -202,6 +202,14 @@ type Options struct {
 	DataSym DataLookup
 }
 
+// For returns o with the address and data-symbol resolvers of b. Every
+// side of a comparison normalizes with its own binary's resolvers.
+func (o Options) For(b *objfile.Binary) Options {
+	o.IsAddr = b.Contains
+	o.DataSym = b.DataSym
+	return o
+}
+
 // norm carries the per-function state used to normalize operands.
 type norm struct {
 	name    string
