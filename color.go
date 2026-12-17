@@ -26,12 +26,6 @@ var ansi = palette{
 	unemph: "\x1b[22;27m",
 }
 
-// resolvePalette is paletteFor with the process stdout as the
-// destination; callers that write elsewhere use paletteFor.
-func resolvePalette(mode string) (palette, error) {
-	return paletteFor(mode, os.Stdout)
-}
-
 // paletteFor picks the palette for a --color mode: "always", "never",
 // or "auto". Auto colors only when w is a terminal, NO_COLOR is unset
 // or empty (no-color.org), and TERM is not "dumb".

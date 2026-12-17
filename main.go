@@ -210,7 +210,7 @@ func (c *cmdDiff) Execute(ctx context.Context) (err error) {
 	if err := c.checkFlags(); err != nil {
 		return err
 	}
-	if c.pal, err = resolvePalette(c.color); err != nil {
+	if c.pal, err = paletteFor(c.color, clingy.Stdout(ctx)); err != nil {
 		return err
 	}
 	// Profile errors join the returned error, so a truncated profile
@@ -389,11 +389,17 @@ func (c *cmdDiff) executeFuncs(w io.Writer, d *ixdiff.Diff, pairs []ixdiff.Pair)
 			return err
 		}
 	}
+	// A function named by several --fn values is shown once, at its
+	// first unique match, as in the JSON output.
+	seen := map[string]bool{}
 	for i, name := range c.fns {
+		matches := resolved[i]
+		if len(matches) == 1 && seen[matches[0].Name] {
+			continue
+		}
 		if i > 0 {
 			fmt.Fprintln(w)
 		}
-		matches := resolved[i]
 		if len(matches) > 1 {
 			fmt.Fprintf(w, "%q matches %d functions:\n", name, len(matches))
 			for _, p := range matches {
@@ -401,6 +407,7 @@ func (c *cmdDiff) executeFuncs(w io.Writer, d *ixdiff.Diff, pairs []ixdiff.Pair)
 			}
 			continue
 		}
+		seen[matches[0].Name] = true
 		if err := c.writeFunc(w, d, matches[0]); err != nil {
 			return err
 		}

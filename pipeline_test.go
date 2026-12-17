@@ -476,6 +476,10 @@ func TestPipeline_JSONOutput(t *testing.T) {
 	if len(funcs) != 1 {
 		t.Errorf("repeated --fn main.main gave %d reports, want 1", len(funcs))
 	}
+	text := run(t, "--fn", "main.main", "--fn", "main.main", base, noinline)
+	if n := strings.Count(text, "main.main"); n != strings.Count(run(t, "--fn", "main.main", base, noinline), "main.main") {
+		t.Errorf("repeated --fn main.main printed the function more than once:\n%s", text)
+	}
 
 	// The summary keys are present even when nothing changed, and the
 	// ranking parameters say whether functions may be truncated.
