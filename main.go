@@ -16,6 +16,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,14 +35,6 @@ import (
 )
 
 func main() {
-	// The flag is also declared in Setup so it appears in --help, but
-	// clingy requires the binary argument, so --version is answered
-	// before it runs, whatever other flags accompany it.
-	if slices.Contains(os.Args[1:], "--version") {
-		fmt.Println(version())
-		return
-	}
-
 	// SIGINT keeps its default handling: the comparison does not
 	// observe a context, so trapping the signal would only make Ctrl-C
 	// ignored until the run finishes.
@@ -93,8 +86,10 @@ type cmdDiff struct {
 	memProf  string
 	pal      palette
 
-	oldPath string
-	newPath string
+	// oldArg and newArg are the positional arguments, nil when
+	// omitted; Execute copies them to oldPath and newPath.
+	oldArg, newArg   *string
+	oldPath, newPath string
 
 	// objOld and objNew are the raw object files, opened by Execute
 	// only for the --blocks renderer, which decodes functions itself.
@@ -140,10 +135,10 @@ func (c *cmdDiff) Setup(params clingy.Parameters) {
 	c.cpuProf = params.Flag("cpuprofile", "write a CPU profile to this file", "", clingy.Advanced).(string)
 	c.memProf = params.Flag("memprofile", "write a heap profile to this file at exit", "", clingy.Advanced).(string)
 
-	c.oldPath = params.Arg("old", "path to the baseline binary").(string)
-	if p := params.Arg("new", "path to the changed binary; omitted: report on old alone", clingy.Optional).(*string); p != nil {
-		c.newPath = *p
-	}
+	// old is optional only so that a bare --version parses; Execute
+	// requires it otherwise.
+	c.oldArg = params.Arg("old", "path to the baseline binary; required unless --version", clingy.Optional).(*string)
+	c.newArg = params.Arg("new", "path to the changed binary; omitted: report on old alone", clingy.Optional).(*string)
 }
 
 // Execute runs the comparison and writes the report to stdout.
@@ -151,6 +146,13 @@ func (c *cmdDiff) Execute(ctx context.Context) error {
 	if c.version {
 		fmt.Fprintln(clingy.Stdout(ctx), version())
 		return nil
+	}
+	if c.oldArg == nil {
+		return errors.New("missing <old> argument, see ixdiff --help")
+	}
+	c.oldPath = *c.oldArg
+	if c.newArg != nil {
+		c.newPath = *c.newArg
 	}
 	if c.top < 0 {
 		return fmt.Errorf("--top must not be negative, got %d", c.top)
@@ -172,7 +174,7 @@ func (c *cmdDiff) Execute(ctx context.Context) error {
 			return fmt.Errorf("unknown --state %q, expected changed, added, or removed", s)
 		}
 	}
-	if c.newPath == "" {
+	if c.newArg == nil {
 		if flags := c.comparisonFlags(); len(flags) > 0 {
 			return fmt.Errorf("%s need two binaries, got only %q", strings.Join(flags, ", "), c.oldPath)
 		}
@@ -206,7 +208,7 @@ func (c *cmdDiff) Execute(ctx context.Context) error {
 	}
 	defer old.Close()
 	stdout := clingy.Stdout(ctx)
-	if c.newPath == "" {
+	if c.newArg == nil {
 		if len(c.fns) > 0 {
 			return writeFuncListings(stdout, old, c.fns)
 		}

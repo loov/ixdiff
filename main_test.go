@@ -36,6 +36,8 @@ func parse(t *testing.T, args ...string) (*cmdDiff, error) {
 	return got, err
 }
 
+func ptr(s string) *string { return &s }
+
 func TestCmdDiff_Setup_ResolvesFlagsAndArgs(t *testing.T) {
 	tests := []struct {
 		name string
@@ -45,17 +47,17 @@ func TestCmdDiff_Setup_ResolvesFlagsAndArgs(t *testing.T) {
 		{
 			name: "defaults",
 			args: []string{"old.bin", "new.bin"},
-			want: cmdDiff{top: 100, sortBy: "size", color: "auto", oldPath: "old.bin", newPath: "new.bin"},
+			want: cmdDiff{top: 100, sortBy: "size", color: "auto", oldArg: ptr("old.bin"), newArg: ptr("new.bin")},
 		},
 		{
 			name: "all flags",
 			args: []string{"--fn", "main.main", "--top", "10", "--sort", "insts", "a", "b"},
-			want: cmdDiff{fns: []string{"main.main"}, top: 10, sortBy: "insts", color: "auto", oldPath: "a", newPath: "b"},
+			want: cmdDiff{fns: []string{"main.main"}, top: 10, sortBy: "insts", color: "auto", oldArg: ptr("a"), newArg: ptr("b")},
 		},
 		{
 			name: "repeated fn",
 			args: []string{"--fn", "main.main", "--fn", "main.sum", "a", "b"},
-			want: cmdDiff{fns: []string{"main.main", "main.sum"}, top: 100, sortBy: "size", color: "auto", oldPath: "a", newPath: "b"},
+			want: cmdDiff{fns: []string{"main.main", "main.sum"}, top: 100, sortBy: "size", color: "auto", oldArg: ptr("a"), newArg: ptr("b")},
 		},
 	}
 	for _, tt := range tests {
@@ -182,6 +184,30 @@ func TestPipeline_UnknownFnPrintsNothing(t *testing.T) {
 		}
 		if stdout.Len() > 0 {
 			t.Errorf("%d binaries: printed before failing:\n%s", len(bins), stdout.String())
+		}
+	}
+}
+
+func TestCmdDiff_Execute_VersionAndPositionalArgs(t *testing.T) {
+	for _, args := range [][]string{{"--version"}, {"--version=true"}, {"--version", "a", "b"}} {
+		if out := run(t, args...); !strings.Contains(out, version()) {
+			t.Errorf("%q printed %q, want the version", args, out)
+		}
+	}
+	tests := []struct {
+		args []string
+		want string
+	}{
+		// --version is the value of --fn here, not the flag.
+		{[]string{"--fn", "--version", "a"}, "opening old binary"},
+		{[]string{}, "missing <old> argument"},
+		// An empty new path is a path, not an omitted argument.
+		{[]string{"--filter", "x", "a", ""}, "opening old binary"},
+	}
+	for _, tt := range tests {
+		err := runErr(t, tt.args...)
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%q: err = %v, want %q", tt.args, err, tt.want)
 		}
 	}
 }

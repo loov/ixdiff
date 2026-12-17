@@ -1,8 +1,8 @@
 Usage:
-    ixdiff [flags] <old> [new]
+    ixdiff [flags] [old [new]]
 
 Arguments:
-    old    path to the baseline binary
+    old    path to the baseline binary; required unless --version
     new    path to the changed binary; omitted: report on old alone
 
 Flags:
