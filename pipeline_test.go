@@ -1,11 +1,12 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -54,6 +55,35 @@ func runErr(t *testing.T, args ...string) error {
 	return err
 }
 
+// after returns out from the first occurrence of marker on, failing
+// the test when marker is missing.
+func after(t *testing.T, out, marker string) string {
+	t.Helper()
+	i := strings.Index(out, marker)
+	if i < 0 {
+		t.Fatalf("output lacks %q:\n%s", marker, out)
+	}
+	return out[i:]
+}
+
+// tableRows returns the rows of the ranking table in out, split into
+// fields: bytes, insts, spills, slots, state, function.
+func tableRows(t *testing.T, out string) [][]string {
+	t.Helper()
+	var rows [][]string
+	for _, line := range strings.Split(after(t, out, "top "), "\n")[2:] {
+		if fields := strings.Fields(line); len(fields) >= 6 {
+			rows = append(rows, fields)
+		}
+	}
+	return rows
+}
+
+// diffLines counts the - and + lines of a unified diff.
+func diffLines(out string) int {
+	return len(regexp.MustCompile(`(?m)^[-+][0-9a-f]+: `).FindAllString(out, -1))
+}
+
 // TestPipeline_InliningComparison is the end-to-end check: comparing a
 // default build against one with inlining disabled must attribute the
 // difference to changed functions and added CALLs.
@@ -75,7 +105,7 @@ func TestPipeline_InliningComparison(t *testing.T) {
 
 	// Added and removed functions are disassembled too, so every
 	// ranked row has a numeric instruction delta.
-	if table := out[strings.Index(out, "top "):]; strings.Contains(table, " - ") {
+	if table := after(t, out, "top "); strings.Contains(table, " - ") {
 		t.Errorf("ranking table still has '-' instruction deltas:\n%s", table)
 	}
 }
@@ -142,6 +172,11 @@ func TestPipeline_MaskSPMasksStackOffsets(t *testing.T) {
 			if !strings.Contains(out, "<sp>(") {
 				t.Errorf("expected masked stack displacements in diff:\n%s", out)
 			}
+			// Masking turns offset-only changes into equal lines.
+			plain := run(t, "--fn", "main.main", base, noinline)
+			if masked, unmasked := diffLines(out), diffLines(plain); masked >= unmasked {
+				t.Errorf("--mask-sp diff has %d changed lines, plain has %d; want fewer", masked, unmasked)
+			}
 		})
 	}
 }
@@ -171,6 +206,9 @@ func TestPipeline_AllAppendsRankedDiffs(t *testing.T) {
 	for _, name := range []string{"main.main", "main.sum"} {
 		tableOrder = append(tableOrder, strings.Index(out[table:], " "+name+"\n"))
 		sectionOrder = append(sectionOrder, strings.Index(out, "+++ "+name+" ("))
+	}
+	if slices.Min(tableOrder) < 0 || slices.Min(sectionOrder) < 0 {
+		t.Fatalf("main.main or main.sum missing from table %v or sections %v:\n%s", tableOrder, sectionOrder, out)
 	}
 	if (tableOrder[0] < tableOrder[1]) != (sectionOrder[0] < sectionOrder[1]) {
 		t.Errorf("section order does not match table order:\n%s", out)
@@ -228,7 +266,7 @@ func TestPipeline_BlocksSplitsOnRISCV(t *testing.T) {
 	fn := bin.Func("main.main")
 	insts, err := bin.Disassemble(fn)
 	if err != nil {
-		t.Fatalf("decode main.main: %v", err)
+		t.Fatalf("disassemble main.main: %v", err)
 	}
 	nl := norm.NormalizeLines(fn.Name, insts, norm.Options{})
 	ends := blockEnds(nl, insts)
@@ -253,7 +291,7 @@ func TestPipeline_StateFilterAndNameSort(t *testing.T) {
 	noinline := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64", GCFlags: "-l"})
 
 	out := run(t, "--state", "added", base, noinline)
-	table := out[strings.Index(out, "top "):]
+	table := after(t, out, "top ")
 	if strings.Contains(table, " changed ") || strings.Contains(table, " removed ") {
 		t.Errorf("--state added table contains other states:\n%s", table)
 	}
@@ -262,41 +300,28 @@ func TestPipeline_StateFilterAndNameSort(t *testing.T) {
 	}
 
 	out = run(t, "--sort", "name", base, noinline)
-	table = out[strings.Index(out, "top "):]
-	if !strings.Contains(table, "by name:") {
-		t.Errorf("expected name-ordered table header:\n%s", table)
+	if !strings.Contains(after(t, out, "top "), "by name:") {
+		t.Errorf("expected name-ordered table header:\n%s", out)
 	}
 	var names []string
-	for _, line := range strings.Split(table, "\n")[2:] {
-		if fields := strings.Fields(line); len(fields) >= 6 {
-			names = append(names, fields[5])
-		}
+	for _, row := range tableRows(t, out) {
+		names = append(names, row[5])
 	}
 	if len(names) < 2 || !slices.IsSorted(names) {
 		t.Errorf("table rows not sorted by name: %v", names)
 	}
 
-	got, err := parse(t, "--state", "bogus", "a", "b")
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if err := got.Execute(context.Background()); err == nil {
-		t.Error("expected error for --state bogus, got nil")
+	// Validation runs before the binaries open, so dummy paths do.
+	if err := runErr(t, "--state", "bogus", "a", "b"); err == nil || !strings.Contains(err.Error(), "unknown --state") {
+		t.Errorf("--state bogus: err = %v, want unknown --state", err)
 	}
 }
 
 func TestPipeline_MissingFunctionErrors(t *testing.T) {
 	base := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64"})
-	var out strings.Builder
-	_, err := clingy.Environment{
-		Name:   "ixdiff",
-		Root:   new(cmdDiff),
-		Args:   []string{"--fn", "main.doesNotExist", base, base},
-		Stdout: &out,
-		Stderr: &out,
-	}.Run(context.Background(), nil)
-	if err == nil {
-		t.Error("expected error for unknown function")
+	err := runErr(t, "--fn", "main.doesNotExist", base, base)
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("--fn main.doesNotExist: err = %v, want not found", err)
 	}
 }
 
@@ -311,8 +336,8 @@ func TestPipeline_ArchitectureMismatchErrors(t *testing.T) {
 
 func TestPipeline_UnknownColorModeErrors(t *testing.T) {
 	// The palette resolves before the binaries open, so dummy paths do.
-	if err := runErr(t, "--color", "bogus", "a", "b"); err == nil {
-		t.Error("expected error for --color bogus, got nil")
+	if err := runErr(t, "--color", "bogus", "a", "b"); err == nil || !strings.Contains(err.Error(), "unknown color mode") {
+		t.Errorf("--color bogus: err = %v, want unknown color mode", err)
 	}
 }
 
@@ -330,8 +355,8 @@ func TestPipeline_InvalidFilterRegexpErrors(t *testing.T) {
 func TestPipeline_VersionFlagPrintsVersion(t *testing.T) {
 	// Execute returns before opening the binaries, so dummy paths do.
 	out := run(t, "--version", "a", "b")
-	if strings.TrimSpace(out) == "" {
-		t.Error("--version printed nothing")
+	if got, want := strings.TrimSpace(out), version(); got == "" || got != want {
+		t.Errorf("--version printed %q, want %q", got, want)
 	}
 }
 
@@ -475,12 +500,30 @@ func TestPipeline_TopAndSortFlags(t *testing.T) {
 	base := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64"})
 	noinline := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64", GCFlags: "-l"})
 
-	out := run(t, "--top", "3", "--sort", "insts", base, noinline)
-	if !strings.Contains(out, "by insts delta:") {
-		t.Errorf("missing insts ranking table:\n%s", out)
-	}
-	if rows := strings.Count(out[strings.Index(out, "by insts delta:"):], "\n") - 2; rows > 3 {
-		t.Errorf("ranking table has %d rows, want at most 3:\n%s", rows, out)
+	// Each sort key orders the table by descending |delta| of its
+	// column.
+	for column, key := range []string{"size", "insts", "spills", "slots"} {
+		t.Run(key, func(t *testing.T) {
+			out := run(t, "--top", "3", "--sort", key, base, noinline)
+			if !strings.Contains(out, "by "+key+" delta:") {
+				t.Errorf("missing %s ranking table:\n%s", key, out)
+			}
+			rows := tableRows(t, out)
+			if len(rows) < 1 || len(rows) > 3 {
+				t.Fatalf("ranking table has %d rows, want 1 to 3:\n%s", len(rows), out)
+			}
+			var deltas []int
+			for _, row := range rows {
+				d, err := strconv.Atoi(row[column])
+				if err != nil {
+					t.Fatalf("row %v: %v", row, err)
+				}
+				deltas = append(deltas, -abs(d))
+			}
+			if !slices.IsSorted(deltas) {
+				t.Errorf("table not ordered by |%s delta|:\n%s", key, out)
+			}
+		})
 	}
 }
 
@@ -503,5 +546,123 @@ func TestPipeline_SingleBinary(t *testing.T) {
 
 	if err := runErr(t, "--fn", "no.such", bin); err == nil {
 		t.Error("expected error for unknown function")
+	}
+}
+
+// TestPipeline_AmbiguousAndIdenticalFunctions checks --fn values that
+// do not resolve to one changed function: a substring matching several
+// functions lists them without diffs, and an identical function gets a
+// note.
+func TestPipeline_AmbiguousAndIdenticalFunctions(t *testing.T) {
+	base := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64"})
+	noinline := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64", GCFlags: "-l"})
+
+	out := run(t, "--fn", "main.", base, noinline)
+	if !regexp.MustCompile(`"main\." matches \d+ functions:`).MatchString(out) ||
+		!regexp.MustCompile(`(?m)^  changed +-?\+?\d+ bytes  main\.main$`).MatchString(out) {
+		t.Errorf("expected ambiguous match listing:\n%s", out)
+	}
+	if strings.Contains(out, "@@ ") {
+		t.Errorf("ambiguous match printed a diff:\n%s", out)
+	}
+
+	var funcs []struct {
+		Name string `json:"name"`
+		Diff []any  `json:"diff"`
+	}
+	if err := json.Unmarshal([]byte(run(t, "--json", "--fn", "main.", base, noinline)), &funcs); err != nil {
+		t.Fatalf("--json --fn main. is not valid JSON: %v", err)
+	}
+	if len(funcs) < 2 {
+		t.Errorf("expected several JSON reports for main.: %+v", funcs)
+	}
+	for _, fn := range funcs {
+		if len(fn.Diff) > 0 {
+			t.Errorf("ambiguous JSON match %s carries a diff", fn.Name)
+		}
+	}
+
+	out = run(t, "--fn", "main.", base)
+	if !regexp.MustCompile(`"main\." matches \d+ functions:`).MatchString(out) {
+		t.Errorf("expected ambiguous match listing in single-binary mode:\n%s", out)
+	}
+
+	out = run(t, "--fn", "main.main", base, base)
+	if strings.TrimSpace(out) != "main.main is byte-identical in both binaries" {
+		t.Errorf("expected identical note, got:\n%s", out)
+	}
+}
+
+// TestPipeline_RelocationOnly checks the pad fixture, which shifts
+// every later function: main.main differs only by relocation, which
+// the text diff notes instead of printing hunks and the JSON marks.
+func TestPipeline_RelocationOnly(t *testing.T) {
+	base := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64"})
+	pad := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64", Tags: "pad"})
+
+	const note = "bytes differ only by relocation; normalized assembly is identical"
+	for _, args := range [][]string{{}, {"--side-by-side"}} {
+		out := run(t, append(args, "--fn", "main.main", base, pad)...)
+		if !strings.Contains(out, note) || strings.Contains(out, "@@ ") {
+			t.Errorf("%v: expected relocation note without hunks:\n%s", args, out)
+		}
+	}
+
+	var funcs []struct {
+		State          string `json:"state"`
+		RelocationOnly bool   `json:"relocation_only"`
+		Diff           []any  `json:"diff"`
+	}
+	if err := json.Unmarshal([]byte(run(t, "--json", "--fn", "main.main", base, pad)), &funcs); err != nil {
+		t.Fatalf("--json --fn main.main is not valid JSON: %v", err)
+	}
+	if len(funcs) != 1 || funcs[0].State != "changed" || !funcs[0].RelocationOnly || len(funcs[0].Diff) != 0 {
+		t.Errorf("expected one relocation-only report without a diff: %+v", funcs)
+	}
+
+	// Relocations are counted in the summary but never ranked.
+	out := run(t, "--state", "changed", "--sort", "name", "--top", "100000", base, pad)
+	if regexp.MustCompile(`\(\+0 relocations\)`).MatchString(out) {
+		t.Errorf("expected relocation-only pairs in the summary counts:\n%s", out)
+	}
+	for _, row := range tableRows(t, out) {
+		if row[5] == "main.main" {
+			t.Errorf("relocation-only main.main is ranked:\n%s", out)
+		}
+	}
+}
+
+// TestPipeline_AllWithRenderers checks that --all diff sections honor
+// --side-by-side and --blocks.
+func TestPipeline_AllWithRenderers(t *testing.T) {
+	base := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64"})
+	noinline := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64", GCFlags: "-l"})
+	pad := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64", Tags: "pad"})
+
+	out := run(t, "--all", "--side-by-side", base, noinline)
+	if !regexp.MustCompile(`(?m)[|>] [0-9a-f]+: CALL\s+main\.sum\(SB\)$`).MatchString(out) {
+		t.Errorf("expected side-by-side rows in --all sections:\n%s", out)
+	}
+	if regexp.MustCompile(`(?m)^[-+][0-9a-f]+: `).MatchString(after(t, out, "--- main.main")) {
+		t.Errorf("unexpected unified lines in --all --side-by-side:\n%s", out)
+	}
+
+	// The pad fixture shifts code inside fmt functions, so --blocks
+	// reports some unchanged blocks as moved instead of diffing them.
+	out = run(t, "--all", "--blocks", "--top", "100000", base, pad)
+	if !regexp.MustCompile(`(?m)^block of \d+ unchanged insts moved: [0-9a-f]+ -> [0-9a-f]+$`).MatchString(out) {
+		t.Errorf("expected moved-block notes in --all --blocks:\n%s", out)
+	}
+}
+
+func TestPipeline_Profiles(t *testing.T) {
+	base := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64"})
+	dir := t.TempDir()
+	cpu, mem := filepath.Join(dir, "cpu.pprof"), filepath.Join(dir, "mem.pprof")
+	run(t, "--cpuprofile", cpu, "--memprofile", mem, base, base)
+	for _, path := range []string{cpu, mem} {
+		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+			t.Errorf("profile %s: info=%v err=%v, want a non-empty file", path, info, err)
+		}
 	}
 }
