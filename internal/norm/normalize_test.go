@@ -370,9 +370,10 @@ func TestNormalize_MaskSP_PerArch(t *testing.T) {
 }
 
 // TestNormalize_ResolvesDataSymbols checks against real binaries that
-// data references render as symbol+offset on both architectures: the
-// amd64 IP-relative form and the arm64 ADRP+low12 pair (which also
-// validates the ADRP page computation against GoSyntax output).
+// data references render as symbol+offset on every architecture with a
+// resolvable form: the amd64 IP-relative operand and the pair-based
+// forms (which also validates the page computations against GoSyntax
+// output).
 func TestNormalize_ResolvesDataSymbols(t *testing.T) {
 	// main.main reads len(os.Args): the slice length lives one pointer
 	// past the os.Args base.
@@ -393,17 +394,14 @@ func TestNormalize_ResolvesDataSymbols(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.arch, func(t *testing.T) {
-			bin, err := objfile.Open(testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: tt.arch}))
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
+			bin := open(t, testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: tt.arch}))
 			fn := bin.Func("main.main")
 			if fn == nil {
 				t.Fatal("main.main not found")
 			}
 			insts, err := bin.Disassemble(fn)
 			if err != nil {
-				t.Fatalf("Decode: %v", err)
+				t.Fatalf("Disassemble: %v", err)
 			}
 			lines := norm.Normalize(fn.Name, insts,
 				norm.Options{IsAddr: bin.Contains, DataSym: bin.DataSym})
@@ -418,8 +416,8 @@ func TestNormalize_ResolvesDataSymbols(t *testing.T) {
 // TestNormalize_StableAcrossLayoutShifts is the property the whole
 // tool depends on: a function whose source did not change must
 // normalize identically even when everything around it moved. Building
-// with different ldflags shifts symbol addresses without changing
-// function bodies.
+// with the pad tag adds a file that shifts symbol addresses without
+// changing function bodies.
 func TestNormalize_StableAcrossLayoutShifts(t *testing.T) {
 	for _, cfg := range []testbin.Config{
 		{GOOS: "linux", GOARCH: "amd64"},
@@ -439,14 +437,7 @@ func TestNormalize_StableAcrossLayoutShifts(t *testing.T) {
 			pathA := testbin.Build(t, cfg)
 			pathB := testbin.Build(t, padded)
 
-			binA, err := objfile.Open(pathA)
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
-			binB, err := objfile.Open(pathB)
-			if err != nil {
-				t.Fatalf("Open: %v", err)
-			}
+			binA, binB := open(t, pathA), open(t, pathB)
 
 			const name = "main.main"
 			a, b := binA.Func(name), binB.Func(name)
@@ -466,14 +457,24 @@ func TestNormalize_StableAcrossLayoutShifts(t *testing.T) {
 	}
 }
 
+func open(t *testing.T, path string) *objfile.Binary {
+	t.Helper()
+	bin, err := objfile.Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = bin.Close() })
+	return bin
+}
+
 func normalized(t *testing.T, bin *objfile.Binary, fn *objfile.Func) []string {
 	t.Helper()
 	insts, err := bin.Disassemble(fn)
 	if err != nil {
-		t.Fatalf("Decode: %v", err)
+		t.Fatalf("Disassemble: %v", err)
 	}
-	// DataSym matters: report.go always sets it, so the stability
-	// property must hold with symbol resolution enabled.
+	// DataSym matters: production analysis always sets it, so the
+	// stability property must hold with symbol resolution enabled.
 	return norm.Normalize(fn.Name, insts, norm.Options{IsAddr: bin.Contains, DataSym: bin.DataSym})
 }
 

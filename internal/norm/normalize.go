@@ -1,3 +1,5 @@
+// Package norm rewrites disassembled instructions into diff-ready
+// text, masking operands that change only because code or data moved.
 package norm
 
 import (
@@ -69,8 +71,8 @@ func Normalize(name string, insts []Inst, opts Options) []string {
 //   - address-valued immediates, including arm literal-pool WORDs,
 //     resolve through DataSym or mask as $<addr>
 //
-// Call targets are expected to be symbolized already, via a Lookup
-// passed to Decode. Plain immediates are kept untouched.
+// Call targets are expected to be symbolized already, as
+// objfile.Binary.Disassemble does. Plain immediates are kept untouched.
 func NormalizeLines(name string, insts []Inst, opts Options) []Line {
 	n := norm{name: name, opts: opts, indexAt: make(map[uint64]int, len(insts))}
 	for i, in := range insts {
@@ -248,15 +250,15 @@ func TargetOrderLabels(lines []Line) func(int) string {
 
 // Options selects optional normalization rules.
 type Options struct {
-	// MaskSP masks stack-pointer displacements as <sp>(SP). A frame
+	// MaskSP masks stack-pointer displacements as <sp>(reg). A frame
 	// size change shifts every stack offset in the function; masking
 	// them keeps such a change to a single diff line at the cost of
 	// hiding genuine spill-slot changes.
 	MaskSP bool
 
 	// Arch selects the architecture-specific stack-pointer register
-	// for MaskSP. ArchUnknown falls back to matching the SP, RSP, and
-	// X2 displacement forms.
+	// for MaskSP. An empty Arch matches the SP, RSP, and X2
+	// displacement forms; an unknown Arch masks nothing.
 	Arch string
 
 	// IsAddr reports whether a value is an address inside the binary.
@@ -344,7 +346,8 @@ func wasmNorm(in Inst, opts Options) (string, bool) {
 
 // arg rewrites a single operand according to the Normalize rules;
 // operands it does not recognize pass through unchanged. adrp maps
-// registers currently holding an ADRP page address to that page.
+// registers currently holding a partial address (ADRP, AUIPC,
+// PCALAU12I, or ADDIS) to that base.
 func (n *norm) arg(in Inst, arg string, adrp map[string]uint64) string {
 	if n.opts.MaskSP {
 		if reg, ok := analysis.StackRef(n.opts.Arch, arg); ok {
