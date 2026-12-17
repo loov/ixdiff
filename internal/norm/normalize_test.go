@@ -81,7 +81,7 @@ func TestNormalize_ARM64ADRMasked(t *testing.T) {
 
 // TestNormalize_PPC64Operands covers the ppc64 absolute-address
 // materialization pair: the ADDIS $0 upper half is masked as <hi> and
-// the follow-up low 16 bits on the same register as <lo12>/$<lo>,
+// the follow-up low 16 bits on the same register as <lo>,
 // while unrelated immediates and displacements are kept.
 func TestNormalize_PPC64Operands(t *testing.T) {
 	insts := []norm.Inst{
@@ -95,7 +95,7 @@ func TestNormalize_PPC64Operands(t *testing.T) {
 	}
 	want := []string{
 		"ADDIS $0, <hi>, R5",
-		"MOVD <lo12>(R5), R5", // low half of an ADDIS'd address
+		"MOVD <lo>(R5), R5", // low half of an ADDIS'd address
 		"ADDIS $0, <hi>, R3",
 		"ADD R3, $<lo>, R3", // ADD completing the pair
 		"ADD R1, $80, R4",   // untracked base register kept
@@ -120,13 +120,13 @@ func TestNormalize_RISCV64Operands(t *testing.T) {
 		{Addr: 0x201c, Len: 4, Op: "JALR", Text: "RET"},
 	}
 	want := []string{
-		"AUIPC $<page>, X5",    // upper immediate masked
-		"MOV <lo12>(X5), X10",  // load off the AUIPC'd register masked
-		"ADDI $<lo12>, X5, X7", // low immediate completing the pair masked
-		"ADDI $<lo12>, X5, X8", // MOV rendering of the $0 completion
-		"MOV X9, X11",          // ordinary register move kept
-		"BNE X6, X7, L1",       // branch -> label of RET
-		"MOV $42, X10",         // plain immediate kept
+		"AUIPC $<page>, X5",  // upper immediate masked
+		"MOV <lo>(X5), X10",  // load off the AUIPC'd register masked
+		"ADDI $<lo>, X5, X7", // low immediate completing the pair masked
+		"ADDI $<lo>, X5, X8", // MOV rendering of the $0 completion
+		"MOV X9, X11",        // ordinary register move kept
+		"BNE X6, X7, L1",     // branch -> label of RET
+		"MOV $42, X10",       // plain immediate kept
 		"RET",
 	}
 	got := norm.Normalize("main.f", insts, norm.Options{})
@@ -147,9 +147,9 @@ func TestNormalize_Loong64Operands(t *testing.T) {
 	}
 	want := []string{
 		"PCALAU12I $<page>, R30",
-		"MOVV <lo12>(R30), R6", // load off a page register masked
+		"MOVV <lo>(R30), R6", // load off a page register masked
 		"PCALAU12I $<page>, R4",
-		"ADDV $<lo12>, R4", // two-operand add completing the pair
+		"ADDV $<lo>, R4", // two-operand add completing the pair
 		"BEQ R20, L1",
 		"ADDV $8, R8, R4", // ordinary add kept
 		"RET",
@@ -535,7 +535,7 @@ func TestNormalize_PairTrackingClearedOnWrite(t *testing.T) {
 		mid  norm.Inst
 		want string
 	}{
-		{"untouched", norm.Inst{Op: "MOVD", Text: "MOVD R7, R8"}, "MOVD <lo12>(R1), R4"},
+		{"untouched", norm.Inst{Op: "MOVD", Text: "MOVD R7, R8"}, "MOVD <lo>(R1), R4"},
 		{"load pair", norm.Inst{Op: "LDP", Text: "LDP (R3), (R1, R2)"}, "MOVD 24(R1), R4"},
 		{"post-index", norm.Inst{Op: "LDR", Text: "MOVD.P 8(R1), R5"}, "MOVD 24(R1), R4"},
 		{"pre-index", norm.Inst{Op: "STR", Text: "MOVD.W R5, 8(R1)"}, "MOVD 24(R1), R4"},
@@ -590,5 +590,83 @@ func TestNormalize_SelfReference(t *testing.T) {
 	got := norm.Normalize("main.f", insts, norm.Options{})
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("Normalize mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestNormalize_IPRelativeDataSym covers an IP-relative displacement
+// resolved through DataSym; the target is relative to the next
+// instruction.
+func TestNormalize_IPRelativeDataSym(t *testing.T) {
+	insts := []norm.Inst{
+		{Addr: 0x1000, Len: 7, Op: "MOV", Text: "MOVQ 0x10(IP), AX"},
+	}
+	dataSym := func(addr uint64) (string, uint64, uint64) {
+		if addr >= 0x1010 && addr < 0x1020 {
+			return "main.x", 0x1010, 16
+		}
+		return "", 0, 0
+	}
+	got := norm.Normalize("main.f", insts, norm.Options{DataSym: dataSym})
+	if want := "MOVQ main.x+7(IP), AX"; got[0] != want {
+		t.Errorf("got %q, want %q", got[0], want)
+	}
+}
+
+// TestNormalize_UnparsablePairs checks that pair starts and follow-ups
+// the parser cannot read are left alone instead of being resolved
+// against a made-up base or offset.
+func TestNormalize_UnparsablePairs(t *testing.T) {
+	tests := []struct {
+		name string
+		in   []norm.Inst
+		want []string
+	}{
+		{"addis register form",
+			[]norm.Inst{
+				{Op: "ADDIS", Text: "ADDIS $0,R4,R5"},
+				{Op: "MOVD", Text: "MOVD 8(R5),R6"},
+			},
+			[]string{"ADDIS $0, R4, R5", "MOVD 8(R5), R6"}},
+		{"addis nonzero base",
+			[]norm.Inst{
+				{Op: "ADDIS", Text: "ADDIS R3,$1,R5"},
+				{Op: "MOVD", Text: "MOVD 8(R5),R6"},
+			},
+			[]string{"ADDIS R3, $1, R5", "MOVD 8(R5), R6"}},
+		{"auipc negative immediate",
+			[]norm.Inst{
+				{Op: "AUIPC", Text: "AUIPC $-1, X5"},
+				{Op: "MOV", Text: "MOV 16(X5), X10"},
+			},
+			[]string{"AUIPC $<page>, X5", "MOV 16(X5), X10"}},
+		{"adrp register operand",
+			[]norm.Inst{
+				{Op: "ADRP", Text: "ADRP R2, R1"},
+				{Op: "LDR", Text: "MOVD 8(R1), R4"},
+			},
+			[]string{"ADRP R2, R1", "MOVD 8(R1), R4"}},
+		{"overflowing displacement",
+			[]norm.Inst{
+				{Op: "ADRP", Text: "ADRP 4096(PC), R1"},
+				{Op: "LDR", Text: "MOVD 99999999999999999999(R1), R4"},
+			},
+			[]string{"ADRP <page>(PC), R1", "MOVD 99999999999999999999(R1), R4"}},
+		{"overflowing add",
+			[]norm.Inst{
+				{Op: "ADRP", Text: "ADRP 4096(PC), R1"},
+				{Op: "ADD", Text: "ADD $99999999999999999999, R1, R2"},
+			},
+			[]string{"ADRP <page>(PC), R1", "ADD $99999999999999999999, R1, R2"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for i := range tt.in {
+				tt.in[i].Addr, tt.in[i].Len = 0x2000+uint64(4*i), 4
+			}
+			got := norm.Normalize("main.f", tt.in, norm.Options{})
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("Normalize mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

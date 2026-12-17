@@ -57,13 +57,14 @@ func Normalize(name string, insts []Inst, opts Options) []string {
 //   - absolute addresses that do not resolve to anything become <addr>
 //   - IP-relative data displacements (amd64) become <data>(IP)
 //   - ADRP page offsets (arm64) become <page>(PC), and the follow-up
-//     low-12-bit immediates on ADRP'd registers become <lo12>
+//     low-12-bit immediates on ADRP'd registers resolve through DataSym
+//     or mask as <lo>
 //   - pc-relative data references (s390x larl etc.) become <addr>(PC)
 //   - ADDIS $0 upper halves (ppc64) become <hi>, and the follow-up
 //     low-16-bit immediates on ADDIS'd registers are resolved the
 //     same way as ADRP follow-ups
 //   - AUIPC upper immediates (riscv64) and PCALAU12I page immediates
-//     (loong64) become $<page>, with the same <lo12> treatment for
+//     (loong64) become $<page>, with the same <lo> treatment for
 //     follow-up immediates on their registers
 //   - address-valued immediates, including arm literal-pool WORDs,
 //     resolve through DataSym or mask as $<addr>
@@ -91,15 +92,18 @@ func NormalizeLines(name string, insts []Inst, opts Options) []Line {
 			lines[i] = Line{Text: text, Target: -1}
 			continue
 		}
-		if m := rvMovReg.FindStringSubmatch(in.Text); m != nil {
-			// riscv64 renders the zero-displacement completion of an
-			// AUIPC pair, ADDI $0, Xn, Xd, as MOV Xn, Xd, hiding the
-			// symbol. Put the ADDI form back so the pair rule in arg
-			// resolves it; otherwise a symbol landing exactly on the
-			// AUIPC page boundary diffs against the same reference
-			// written with a nonzero offset.
-			if _, tracked := adrp[m[1]]; tracked {
-				in.Op, in.Text = "ADDI", "ADDI $0, "+m[1]+", "+m[2]
+		// riscv64 renders the zero-displacement completion of an
+		// AUIPC pair, ADDI $0, Xn, Xd, as MOV Xn, Xd, hiding the
+		// symbol. Put the ADDI form back so the pair rule in arg
+		// resolves it; otherwise a symbol landing exactly on the
+		// AUIPC page boundary diffs against the same reference
+		// written with a nonzero offset. The prefix check keeps the
+		// regexp off every other instruction.
+		if len(adrp) > 0 && strings.HasPrefix(in.Text, "MOV X") {
+			if m := rvMovReg.FindStringSubmatch(in.Text); m != nil {
+				if _, tracked := adrp[m[1]]; tracked {
+					in.Op, in.Text = "ADDI", "ADDI $0, "+m[1]+", "+m[2]
+				}
 			}
 		}
 		op, rest, hasArgs := strings.Cut(in.Text, " ")
@@ -342,15 +346,14 @@ func (n *norm) arg(in Inst, arg string, adrp map[string]uint64) string {
 		}
 	}
 	if m := dispArg.FindStringSubmatch(arg); m != nil {
-		if page, ok := adrp[m[2]]; ok {
-			var off int64
-			if m[1] != "" {
-				off, _ = strconv.ParseInt(m[1], 10, 64)
+		if base, ok := adrp[m[2]]; ok {
+			off := m[1]
+			if off == "" {
+				off = "0"
 			}
-			if ref, ok := n.data(page + uint64(off)); ok {
+			if ref, ok := n.lo(base, off); ok {
 				return ref + "(" + m[2] + ")"
 			}
-			return "<lo12>(" + m[2] + ")"
 		}
 	}
 	if n.opts.IsAddr != nil && immHex.MatchString(arg) {
@@ -371,12 +374,10 @@ func (n *norm) arg(in Inst, arg string, adrp map[string]uint64) string {
 		// two-operand rendering the destination doubles as Rn.
 		if rest, ok := strings.CutPrefix(in.Text, "ADDV "+arg+", "); ok {
 			reg, _, _ := strings.Cut(rest, ",")
-			if page, tracked := adrp[reg]; tracked {
-				imm, _ := strconv.ParseInt(arg[1:], 10, 64)
-				if ref, ok := n.data(page + uint64(imm)); ok {
+			if base, tracked := adrp[reg]; tracked {
+				if ref, ok := n.lo(base, arg[1:]); ok {
 					return "$" + ref
 				}
-				return "$<lo12>"
 			}
 		}
 	}
@@ -392,11 +393,9 @@ func (n *norm) arg(in Inst, arg string, adrp map[string]uint64) string {
 		if rest, ok := strings.CutPrefix(in.Text, "ADD "); ok {
 			if reg, imms, ok := strings.Cut(rest, ","); ok && strings.HasPrefix(imms, arg+",") {
 				if base, tracked := adrp[reg]; tracked {
-					imm, _ := strconv.ParseInt(arg[1:], 10, 64)
-					if ref, ok := n.data(base + uint64(imm)); ok {
+					if ref, ok := n.lo(base, arg[1:]); ok {
 						return "$" + ref
 					}
-					return "$<lo>"
 				}
 			}
 		}
@@ -406,12 +405,10 @@ func (n *norm) arg(in Inst, arg string, adrp map[string]uint64) string {
 		// signed) completing an ADRP/AUIPC pair.
 		if rest, ok := strings.CutPrefix(in.Text, in.Op+" "+arg+", "); ok {
 			if reg, _, ok := strings.Cut(rest, ","); ok {
-				if page, tracked := adrp[reg]; tracked {
-					imm, _ := strconv.ParseInt(arg[1:], 10, 64)
-					if ref, ok := n.data(page + uint64(imm)); ok {
+				if base, tracked := adrp[reg]; tracked {
+					if ref, ok := n.lo(base, arg[1:]); ok {
 						return "$" + ref
 					}
-					return "$<lo12>"
 				}
 			}
 		}
@@ -517,6 +514,21 @@ func (n *norm) pcTarget(in Inst, d int64) (int, bool) {
 		}
 	}
 	return found, count == 1
+}
+
+// lo resolves a low-part immediate, the decimal text imm, added to
+// the tracked partial address base: the data reference when DataSym
+// resolves it, <lo> otherwise. It reports false when imm does not
+// parse, leaving the operand to the other rules.
+func (n *norm) lo(base uint64, imm string) (string, bool) {
+	off, err := strconv.ParseInt(imm, 10, 64)
+	if err != nil {
+		return "", false
+	}
+	if ref, ok := n.data(base + uint64(off)); ok {
+		return ref, true
+	}
+	return "<lo>", true
 }
 
 // mark records the branch target of the current instruction and
