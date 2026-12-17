@@ -233,41 +233,52 @@ func TestCompare_PadShiftIsRelocationOnly(t *testing.T) {
 }
 
 func TestDiff_LinesPerState(t *testing.T) {
-	d := compare(t, base, noinline)
+	// Removed pairs only appear in the reverse comparison, and
+	// relocation-only pairs in the padded one.
+	diffs := []*ixdiff.Diff{
+		compare(t, base, noinline),
+		compare(t, noinline, base),
+		compare(t, base, padded),
+	}
 	seen := map[ixdiff.State]bool{}
-	for _, p := range d.Pairs() {
-		if seen[p.State] {
-			continue
-		}
-		seen[p.State] = true
-		lines, err := d.Lines(p)
-		if err != nil {
-			t.Fatalf("Lines(%s): %v", p.Name, err)
-		}
-		switch p.State {
-		case ixdiff.Identical:
-			if lines != nil {
-				t.Errorf("%s: identical pair has %d lines", p.Name, len(lines))
+	for _, d := range diffs {
+		for _, p := range d.Pairs() {
+			if seen[p.State] {
+				continue
 			}
-		case ixdiff.Changed:
-			if len(lines) == 0 {
-				t.Errorf("%s: changed pair has no lines", p.Name)
+			seen[p.State] = true
+			lines, err := d.Lines(p)
+			if err != nil {
+				t.Fatalf("Lines(%s): %v", p.Name, err)
 			}
-		case ixdiff.Added:
-			for _, l := range lines {
-				if l.Op != ixdiff.Insert {
-					t.Fatalf("%s: added pair has non-insert line %+v", p.Name, l)
+			switch p.State {
+			case ixdiff.Identical, ixdiff.RelocationOnly:
+				if lines != nil {
+					t.Errorf("%s: %v pair has %d lines", p.Name, p.State, len(lines))
+				}
+			case ixdiff.Changed:
+				if len(lines) == 0 {
+					t.Errorf("%s: changed pair has no lines", p.Name)
+				}
+			case ixdiff.Added, ixdiff.Removed:
+				want := ixdiff.Insert
+				if p.State == ixdiff.Removed {
+					want = ixdiff.Delete
+				}
+				if len(lines) == 0 {
+					t.Errorf("%s: %v pair has no listing", p.Name, p.State)
+				}
+				for _, l := range lines {
+					if l.Op != want {
+						t.Fatalf("%s: %v pair has line %+v, want only %v", p.Name, p.State, l, want)
+					}
 				}
 			}
-			if len(lines) == 0 {
-				t.Errorf("%s: added pair has no listing", p.Name)
-			}
-		case ixdiff.Removed:
-			for _, l := range lines {
-				if l.Op != ixdiff.Delete {
-					t.Fatalf("%s: removed pair has non-delete line %+v", p.Name, l)
-				}
-			}
+		}
+	}
+	for _, s := range []ixdiff.State{ixdiff.Identical, ixdiff.RelocationOnly, ixdiff.Changed, ixdiff.Added, ixdiff.Removed} {
+		if !seen[s] {
+			t.Errorf("no %v pair in the fixtures; its Lines case is untested", s)
 		}
 	}
 }
