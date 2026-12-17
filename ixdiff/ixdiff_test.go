@@ -305,6 +305,46 @@ func TestDiff_AggregatesAreConsistent(t *testing.T) {
 	}
 }
 
+// TestDiff_RelocationOnlyPairsHaveNoSizeChange checks that a pair is
+// classified relocation-only only when its size is unchanged, so the
+// package rollup (which skips those pairs) plus the relocation-only
+// pairs add up to the total size delta.
+func TestDiff_RelocationOnlyPairsHaveNoSizeChange(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		old, new testbin.Config
+		opts     *ixdiff.Options
+	}{
+		{"noinline", base, noinline, nil},
+		{"noinline mask-sp", base, noinline, &ixdiff.Options{MaskSP: true}},
+		{"padded", base, padded, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d, err := ixdiff.Compare(open(t, tt.old), open(t, tt.new), tt.opts)
+			if err != nil {
+				t.Fatalf("Compare: %v", err)
+			}
+			var relocSize int64
+			for _, p := range d.Pairs() {
+				if p.State == ixdiff.RelocationOnly {
+					if p.SizeDelta != 0 {
+						t.Errorf("%s: relocation-only pair has SizeDelta %d", p.Name, p.SizeDelta)
+					}
+					relocSize += p.SizeDelta
+				}
+			}
+			var pkgSize int64
+			for _, pd := range d.Packages() {
+				pkgSize += pd.SizeDelta
+			}
+			if got := pkgSize + relocSize; got != d.SizeDelta() {
+				t.Errorf("package sum %d + relocation-only sum %d = %d, want SizeDelta %d",
+					pkgSize, relocSize, got, d.SizeDelta())
+			}
+		})
+	}
+}
+
 func TestCompare_ArchitectureMismatchErrors(t *testing.T) {
 	old := open(t, base)
 	new := open(t, testbin.Config{GOOS: "linux", GOARCH: "arm64"})

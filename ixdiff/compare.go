@@ -22,7 +22,7 @@ const (
 	// Identical means the function bytes are equal in both binaries.
 	Identical State = iota + 1
 	// RelocationOnly means the bytes differ, but only in relocated
-	// addresses: the normalized assembly is identical.
+	// addresses: the size and the normalized assembly are identical.
 	RelocationOnly
 	// Changed means the generated code differs.
 	Changed
@@ -370,8 +370,11 @@ func analyze(pairs []*fndiff.Pair, old, new *Binary, limit int, opts norm.Option
 				// Relocation-only pairs need no edit script, and most
 				// pairs of a large binary are that: keeping an edit per
 				// instruction for all of them until the loop ends would
-				// dominate the peak memory of the run.
-				a.noise = slices.Equal(oldLines, newLines)
+				// dominate the peak memory of the run. Equal lines do not
+				// imply equal size: a short and a near jump render the
+				// same once targets become labels. Such a pair stays
+				// changed so its size delta is not reported as noise.
+				a.noise = p.Old.Size == p.New.Size && slices.Equal(oldLines, newLines)
 				if !a.noise {
 					a.edits = fndiff.Diff(oldLines, newLines)
 					a.oldAddrs = norm.Addrs(oldInsts)
