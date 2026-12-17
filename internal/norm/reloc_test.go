@@ -886,12 +886,13 @@ func TestRelocOnly_AMD64(t *testing.T) {
 		{
 			// The call ends at offset 8. old: 0x10008+0xff8 = 0x11000
 			// (callee); new: 0x20008+0x1ff8 = 0x22000. x86asm decodes
-			// VZEROUPPER with a phantom ModRM byte, which swallowed the
-			// CALL opcode and threw the walk out of step.
+			// VZEROUPPER with a phantom ModRM byte that swallows the
+			// CALL opcode, and the full path renders that misdecode,
+			// so the fast path must defer to it.
 			name: "same callee after vzeroupper at shifted address",
 			old:  cat(vzeroupper, call(0xff8), ret),
 			new:  cat(vzeroupper, call(0x1ff8), ret),
-			want: true,
+			want: false,
 		},
 		{
 			// Equal bytes at the shifted address reach 0x21000, which

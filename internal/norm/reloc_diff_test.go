@@ -324,8 +324,15 @@ func TestRelocOnly_AgreesWithFullPath(t *testing.T) {
 		}
 	}
 
-	// amd64: RIP-relative operands resolve through the symbol lookup.
+	// amd64: x86asm decodes VZEROUPPER one byte too long, and the full
+	// path follows it; the fast path must not walk a different stream.
 	{
+		code := func(rel uint32) []byte {
+			return cat([]byte{0xc5, 0xf8, 0x77, 0xe8}, binary.LittleEndian.AppendUint32(nil, rel), []byte{0xc3})
+		}
+		add("amd64 same callee after vzeroupper", "amd64", code(0xff8), code(0x1ff8),
+			image{text: 0x10000, funcs: sym("callee", 0x11000, 0x100)},
+			image{text: 0x20000, funcs: sym("callee", 0x22000, 0x100)}, false)
 		rip := func(disp uint32) []byte { // MOVQ disp(IP), AX
 			return cat([]byte{0x48, 0x8b, 0x05}, binary.LittleEndian.AppendUint32(nil, disp), []byte{0xc3})
 		}
