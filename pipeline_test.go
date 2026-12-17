@@ -442,6 +442,33 @@ func TestPipeline_JSONOutput(t *testing.T) {
 	if len(funcs) != 1 || funcs[0].State != "changed" || len(funcs[0].Diff) == 0 {
 		t.Errorf("expected one changed function with a diff: %+v", funcs)
 	}
+
+	// A function named twice is reported once.
+	funcs = nil
+	if err := json.Unmarshal([]byte(run(t, "--json", "--fn", "main.main", "--fn", "main.main", base, noinline)), &funcs); err != nil {
+		t.Fatalf("--fn output is not valid JSON: %v", err)
+	}
+	if len(funcs) != 1 {
+		t.Errorf("repeated --fn main.main gave %d reports, want 1", len(funcs))
+	}
+
+	// The summary keys are present even when nothing changed, and the
+	// ranking parameters say whether functions may be truncated.
+	var empty map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(run(t, "--json", "--top", "7", base, base)), &empty); err != nil {
+		t.Fatalf("self comparison is not valid JSON: %v", err)
+	}
+	for key, want := range map[string]string{
+		"packages":  "[]",
+		"op_delta":  "{}",
+		"functions": "[]",
+		"top":       "7",
+		"sort":      `"size"`,
+	} {
+		if got := string(empty[key]); got != want {
+			t.Errorf("self comparison %s = %s, want %s", key, got, want)
+		}
+	}
 }
 
 func TestPipeline_TopAndSortFlags(t *testing.T) {
