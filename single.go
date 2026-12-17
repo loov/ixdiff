@@ -74,7 +74,7 @@ func writeStats(w io.Writer, bin *ixdiff.Binary, top int) error {
 	fmt.Fprintf(w, "\npackages by size:\n")
 	fmt.Fprintf(w, "  %10s %8s %8s %8s %6s  %s\n", "bytes", "insts", "spills", "slots", "funcs", "package")
 	for _, p := range rollup {
-		fmt.Fprintf(w, "  %10d %8d %8d %8d %6d  %s\n", p.bytes, p.insts, p.spills, p.slots, p.funcs, p.name)
+		fmt.Fprintf(w, "  %10d %8d %8d %8d %6d  %s\n", p.bytes, p.insts, p.spills, p.slots, p.funcs, cmp.Or(p.name, "(no package)"))
 	}
 
 	ranked := slices.Clone(funcs)
