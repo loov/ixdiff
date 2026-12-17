@@ -21,7 +21,9 @@ import (
 // not depend on whether the test binary's stdout is a terminal. Tests
 // of auto mode clear NO_COLOR themselves.
 func TestMain(m *testing.M) {
-	os.Setenv("NO_COLOR", "1")
+	if err := os.Setenv("NO_COLOR", "1"); err != nil {
+		panic(err)
+	}
 	os.Exit(m.Run())
 }
 

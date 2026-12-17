@@ -13,7 +13,7 @@ func TestPaletteFor_AutoFollowsWriterAndEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { tty.Close() })
+	t.Cleanup(func() { _ = tty.Close() })
 
 	tests := []struct {
 		name          string

@@ -3,7 +3,14 @@ version: "2"
 # The standard set includes staticcheck, govet, errcheck, ineffassign, unused.
 linters:
   default: standard
+  enable:
+    - unparam
+    - gocritic
   settings:
+    gocritic:
+      disable-all: true
+      enabled-checks:
+        - importShadow
     errcheck:
       # Report output goes to stdout/stderr; a failed write there is not actionable.
       exclude-functions:
