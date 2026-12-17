@@ -284,11 +284,12 @@ const (
 //
 // Anything else — including any other use of an AUIPC-based register,
 // whose address semantics this fast path cannot follow — fails,
-// leaving the decision to full analysis. The walk assumes 4-byte
-// instructions and fails at the first compressed one (low bits not
-// 0b11), as found in C code built for rv64gc: after it the 4-byte grid
-// no longer matches the instructions, and identical words could hide
-// a call the full path resolves per side.
+// leaving the decision to full analysis. The walk steps by instruction
+// length: compressed instructions (low bits not 0b11, emitted by Go
+// for rva20u64 and later) are 2 bytes. A compressed instruction must
+// be identical on both sides and may not appear while a register is
+// tracked, since its destination is not decoded here; a compressed
+// jump or branch must also stay inside the function.
 func relocOnlyRISCV64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 	oldSym, newSym SymLookup, oldData, newData DataLookup) bool {
 	// tracked marks registers holding an AUIPC-derived address;
@@ -296,14 +297,30 @@ func relocOnlyRISCV64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 	var tracked uint32
 	var oldPage, newPage [32]uint64
 
-	n := len(oldCode) &^ 3
-	for i := 0; i < n; i += 4 {
+	for i := 0; i < len(oldCode); {
+		if oldCode[i]&3 != 3 || newCode[i]&3 != 3 {
+			if i+2 > len(oldCode) || tracked != 0 {
+				return false
+			}
+			oh := binary.LittleEndian.Uint16(oldCode[i:])
+			if oh != binary.LittleEndian.Uint16(newCode[i:]) {
+				return false
+			}
+			if off, ok := rvcBranchOffset(oh); ok {
+				if t := int64(i) + off; t < 0 || t >= int64(len(oldCode)) {
+					return false
+				}
+			}
+			i += 2
+			continue
+		}
+		if i+4 > len(oldCode) {
+			return false
+		}
 		ow := binary.LittleEndian.Uint32(oldCode[i:])
 		nw := binary.LittleEndian.Uint32(newCode[i:])
 		rs1 := ow >> 15 & 0x1F
-		if ow&3 != 3 || nw&3 != 3 {
-			return false // compressed instruction
-		}
+		i += 4
 
 		switch {
 		case ow&rvOpMask == rvAUIPC && nw&rvOpMask == rvAUIPC && ow&rvRdMask == nw&rvRdMask:
@@ -311,8 +328,8 @@ func relocOnlyRISCV64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			// materializes nothing, and instructions reading X0
 			// afterwards read a constant zero, not the page.
 			if rd := ow >> 7 & 0x1F; rd != 0 {
-				oldPage[rd] = auipcTarget(ow, oldAddr+uint64(i))
-				newPage[rd] = auipcTarget(nw, newAddr+uint64(i))
+				oldPage[rd] = auipcTarget(ow, oldAddr+uint64(i-4))
+				newPage[rd] = auipcTarget(nw, newAddr+uint64(i-4))
 				tracked |= 1 << rd
 			}
 			continue
@@ -322,7 +339,7 @@ func relocOnlyRISCV64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			// functions at different addresses, an identical
 			// displacement reaches a different target, which can
 			// resolve to a different symbol per side.
-			if !sameBranch(jalTarget(ow, oldAddr, uint64(i)), jalTarget(nw, newAddr, uint64(i)),
+			if !sameBranch(jalTarget(ow, oldAddr, uint64(i-4)), jalTarget(nw, newAddr, uint64(i-4)),
 				oldAddr, newAddr, uint64(len(oldCode)), oldSym, newSym) {
 				return false
 			}
@@ -358,8 +375,26 @@ func relocOnlyRISCV64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			}
 		}
 	}
-	// A trailing halfword is a compressed instruction.
-	return n == len(oldCode)
+	return true
+}
+
+// rvcBranchOffset returns the byte offset of a compressed C.J, C.BEQZ
+// or C.BNEZ instruction (RV64), relative to its own address.
+func rvcBranchOffset(h uint16) (int64, bool) {
+	if h&3 != 1 {
+		return 0, false
+	}
+	x := uint32(h)
+	switch h >> 13 {
+	case 5: // C.J: imm[11|4|9:8|10|6|7|3:1|5] in bits 12:2
+		imm := x>>12&1<<11 | x>>11&1<<4 | x>>9&3<<8 | x>>8&1<<10 |
+			x>>7&1<<6 | x>>6&1<<7 | x>>3&7<<1 | x>>2&1<<5
+		return signExt(imm, 12), true
+	case 6, 7: // C.BEQZ, C.BNEZ: imm[8|4:3] in 12:10, imm[7:6|2:1|5] in 6:2
+		imm := x>>12&1<<8 | x>>10&3<<3 | x>>5&3<<6 | x>>3&3<<1 | x>>2&1<<5
+		return signExt(imm, 9), true
+	}
+	return 0, false
 }
 
 // rvWritesRd reports whether the full path stops resolving the

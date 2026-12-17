@@ -301,7 +301,29 @@ func TestRelocOnly_AgreesWithFullPath(t *testing.T) {
 		u := uint32(0xFFE) // JAL X1 from offset 2 to f+0x1000
 		jal := 0x6F | 1<<7 | u>>20&1<<31 | u>>1&0x3FF<<21 | u>>11&1<<20 | u>>12&0xFF<<12
 		code := cat([]byte{0x01, 0x00}, le32(jal), []byte{0x01, 0x00, 0x82, 0x80})
-		add("riscv64 compressed code hides a retargeted call", "riscv64", code, code,
+		add("riscv64 compressed code with a retargeted call", "riscv64", code, code,
+			image{text: 0x10000, funcs: sym("t1", 0x11000, 0x100)},
+			image{text: 0x20000, funcs: sym("t2", 0x21000, 0x100)}, false)
+	}
+
+	// riscv64 compressed code: Go emits 2-byte instructions on
+	// rva20u64, so the walk must step by instruction length.
+	{
+		u := uint32(0xFFE) // JAL X1 from offset 2 to f+0x1000
+		jal := 0x6F | 1<<7 | u>>20&1<<31 | u>>1&0x3FF<<21 | u>>11&1<<20 | u>>12&0xFF<<12
+		code := cat([]byte{0x01, 0x00}, le32(jal), []byte{0x01, 0x00, 0x82, 0x80})
+		add("riscv64 compressed code with the same callee", "riscv64", code, code,
+			image{text: 0x10000, funcs: sym("t1", 0x11000, 0x100)},
+			image{text: 0x20000, funcs: sym("t1", 0x21000, 0x100)}, true)
+
+		o, n := pageData("pkg.a", "pkg.b")
+		code = cat(le32(rvAUIPC), []byte{0x01, 0x00}, le32(rvLD), []byte{0x82, 0x80})
+		add("riscv64 compressed instruction while a page register is tracked", "riscv64", code, code, o, n, false)
+
+		// C.J +0x200 leaves the 8-byte function: the target may differ per side.
+		cj := uint16(0xA001 | 1<<10) // C.J with imm[9] set
+		code = cat([]byte{byte(cj), byte(cj >> 8)}, []byte{0x01, 0x00, 0x82, 0x80, 0x01, 0x00})
+		add("riscv64 compressed jump out of the function", "riscv64", code, code,
 			image{text: 0x10000, funcs: sym("t1", 0x11000, 0x100)},
 			image{text: 0x20000, funcs: sym("t2", 0x21000, 0x100)}, false)
 	}
