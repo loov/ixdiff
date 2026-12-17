@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
@@ -25,21 +26,29 @@ var ansi = palette{
 	unemph: "\x1b[22;27m",
 }
 
-// resolvePalette picks the palette for a --color mode: "always",
-// "never", or "auto" (color when stdout is a terminal and NO_COLOR is
-// unset).
+// resolvePalette is paletteFor with the process stdout as the
+// destination; callers that write elsewhere use paletteFor.
 func resolvePalette(mode string) (palette, error) {
+	return paletteFor(mode, os.Stdout)
+}
+
+// paletteFor picks the palette for a --color mode: "always", "never",
+// or "auto". Auto colors only when w is a terminal, NO_COLOR is unset
+// or empty (no-color.org), and TERM is not "dumb".
+func paletteFor(mode string, w io.Writer) (palette, error) {
 	switch mode {
 	case "always":
 		return ansi, nil
 	case "never":
 		return palette{}, nil
 	case "auto":
-		if _, ok := os.LookupEnv("NO_COLOR"); ok {
+		if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
 			return palette{}, nil
 		}
-		if info, err := os.Stdout.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
-			return ansi, nil
+		if f, ok := w.(*os.File); ok {
+			if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+				return ansi, nil
+			}
 		}
 		return palette{}, nil
 	default:

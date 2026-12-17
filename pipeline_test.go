@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,6 +16,14 @@ import (
 	"github.com/loov/ixdiff/internal/testbin"
 )
 
+// TestMain disables auto color for the whole package, so output does
+// not depend on whether the test binary's stdout is a terminal. Tests
+// of auto mode clear NO_COLOR themselves.
+func TestMain(m *testing.M) {
+	os.Setenv("NO_COLOR", "1")
+	os.Exit(m.Run())
+}
+
 // run executes the CLI with args and returns its stdout.
 func run(t *testing.T, args ...string) string {
 	t.Helper()
@@ -25,7 +34,7 @@ func run(t *testing.T, args ...string) string {
 		Args:   args,
 		Stdout: &out,
 		Stderr: &out,
-	}.Run(context.Background(), nil)
+	}.Run(t.Context(), nil)
 	if err != nil || !ok {
 		t.Fatalf("run %v: ok=%v err=%v\n%s", args, ok, err, out.String())
 	}
@@ -41,7 +50,7 @@ func runErr(t *testing.T, args ...string) error {
 		Args:   args,
 		Stdout: new(strings.Builder),
 		Stderr: new(strings.Builder),
-	}.Run(context.Background(), nil)
+	}.Run(t.Context(), nil)
 	return err
 }
 
@@ -357,6 +366,9 @@ func TestPipeline_ColorModes(t *testing.T) {
 	base := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64"})
 	noinline := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64", GCFlags: "-l"})
 
+	// Auto mode must judge the writer the output goes to, which here
+	// is never a terminal, even when the test binary's stdout is.
+	t.Setenv("NO_COLOR", "")
 	plain := run(t, "--fn", "main.main", base, noinline)
 	if strings.Contains(plain, "\x1b[") {
 		t.Error("default (non-tty) output contains escape codes")
