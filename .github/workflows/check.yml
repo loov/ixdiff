@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Weekly, so a new Go release is tested (see latest-go) even when
+  # nothing is committed.
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   check:
@@ -29,4 +37,4 @@ jobs:
         with:
           go-version: stable
           check-latest: true
-      - run: go test ./...
+      - run: go test -race ./...
