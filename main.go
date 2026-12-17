@@ -288,25 +288,8 @@ func writeHeapProfile(path string) error {
 func (c *cmdDiff) writeAll(w io.Writer, d *ixdiff.Diff, pairs []ixdiff.Pair) error {
 	for _, p := range rankPairs(pairs, c.top, c.sortBy, c.stateSet) {
 		fmt.Fprintln(w)
-		switch p.State {
-		case ixdiff.Changed, ixdiff.RelocationOnly:
-			if c.blocks {
-				if err := c.writeFuncBlocks(w, p); err != nil {
-					return err
-				}
-				continue
-			}
-		case ixdiff.Added, ixdiff.Removed:
-			fmt.Fprintf(w, "%s is %v (%+d bytes)\n", p.Name, p.State, p.SizeDelta)
-		}
-		lines, err := d.Lines(p)
-		if err != nil {
+		if err := c.writeFunc(w, d, p); err != nil {
 			return err
-		}
-		if c.sideBy {
-			writeFuncDiffSide(w, p, lines, c.pal)
-		} else {
-			writeFuncDiff(w, p, lines, c.pal)
 		}
 	}
 	return nil
@@ -445,12 +428,18 @@ func levenshtein(a, b string) int {
 	return prev[len(b)]
 }
 
-// writeFunc reports one function pair: a note for identical, added,
-// and removed functions, a full assembly diff for changed ones.
+// writeFunc reports one function pair: a note for identical,
+// relocation-only, added, and removed functions, a full assembly diff
+// for changed ones.
 func (c *cmdDiff) writeFunc(w io.Writer, d *ixdiff.Diff, p ixdiff.Pair) error {
 	switch p.State {
 	case ixdiff.Identical:
 		fmt.Fprintf(w, "%s is byte-identical in both binaries\n", p.Name)
+		return nil
+	case ixdiff.RelocationOnly:
+		// The relocation note needs no lines and reads the same in
+		// every layout, so neither --blocks nor --side-by-side apply.
+		writeFuncDiff(w, p, nil, c.pal)
 		return nil
 	case ixdiff.Added, ixdiff.Removed:
 		fmt.Fprintf(w, "%s is %v (%+d bytes)\n", p.Name, p.State, p.SizeDelta)

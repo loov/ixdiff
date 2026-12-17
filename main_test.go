@@ -10,6 +10,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/zeebo/clingy"
+
+	"github.com/loov/ixdiff/internal/testbin"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files")
@@ -125,5 +127,20 @@ func TestCmdDiff_Execute_SingleBinaryRejectsComparisonFlags(t *testing.T) {
 	err = got.Execute(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "--filter, --json") {
 		t.Errorf("Execute = %v, want an error naming --filter and --json", err)
+	}
+}
+
+func TestPipeline_BlocksShowRelocationNote(t *testing.T) {
+	base := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64"})
+	padded := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64", Tags: "pad"})
+
+	for _, args := range [][]string{
+		{"--blocks", "--fn", "main.main"},
+		{"--blocks", "--side-by-side", "--fn", "main.main"},
+	} {
+		out := run(t, append(args, base, padded)...)
+		if !strings.Contains(out, "bytes differ only by relocation") {
+			t.Errorf("%v: want the relocation note for main.main:\n%s", args, out)
+		}
 	}
 }
