@@ -1,6 +1,7 @@
 package ixdiff_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/loov/disasm/objfile"
 
 	"github.com/loov/ixdiff/internal/testbin"
 	"github.com/loov/ixdiff/ixdiff"
@@ -530,17 +532,17 @@ func TestBinary_DecodingAfterCloseErrors(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	if _, err := d.Lines(added); err == nil {
-		t.Errorf("Lines(%s) after Close: want error", added.Name)
+	if _, err := d.Lines(added); !errors.Is(err, objfile.ErrClosed) {
+		t.Errorf("Lines(%s) after Close = %v, want objfile.ErrClosed", added.Name, err)
 	}
-	if _, err := added.New.Text(); err == nil {
-		t.Errorf("Text(%s) after Close: want error", added.Name)
+	if _, err := added.New.Text(); !errors.Is(err, objfile.ErrClosed) {
+		t.Errorf("Text(%s) after Close = %v, want objfile.ErrClosed", added.Name, err)
 	}
-	if _, err := added.New.Stats(); err == nil {
-		t.Errorf("Stats(%s) after Close: want error", added.Name)
+	if _, err := added.New.Stats(); !errors.Is(err, objfile.ErrClosed) {
+		t.Errorf("Stats(%s) after Close = %v, want objfile.ErrClosed", added.Name, err)
 	}
-	if _, err := ixdiff.Compare(oldBin, newBin, nil); err == nil {
-		t.Error("Compare with a closed binary: want error")
+	if _, err := ixdiff.Compare(oldBin, newBin, nil); !errors.Is(err, objfile.ErrClosed) {
+		t.Errorf("Compare with a closed binary = %v, want objfile.ErrClosed", err)
 	}
 }
 

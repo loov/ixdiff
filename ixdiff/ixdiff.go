@@ -40,8 +40,10 @@ import (
 // the decoding Func methods, Compare, and Diff.Lines for added and
 // removed pairs. Keep the binary open while any of them is in use.
 type Binary struct {
-	path   string
-	obj    *objfile.Binary
+	path string
+	obj  *objfile.Binary
+	// closed lets Compare refuse a closed binary: its functions'
+	// Code is nil then, which would compare as identical.
 	closed atomic.Bool
 
 	// once guards the lazily built function views below.
@@ -64,18 +66,21 @@ func Open(path string) (*Binary, error) {
 // Close releases the binary's file mapping. Afterwards Func.Code
 // slices are invalid, and decoding through the binary (Func.Text,
 // Func.Stats and the like, Compare, Diff.Lines for added and removed
-// pairs) returns an error. Close must not run concurrently with those.
+// pairs) returns an error wrapping objfile.ErrClosed. Close must not
+// run concurrently with those.
 func (b *Binary) Close() error {
 	b.closed.Store(true)
 	return b.obj.Close()
 }
 
-// disassemble decodes fn, or errors once the binary is closed.
+// disassemble decodes fn; once the binary is closed the error wraps
+// objfile.ErrClosed.
 func (b *Binary) disassemble(fn *objfile.Func) ([]norm.Inst, error) {
-	if b.closed.Load() {
-		return nil, fmt.Errorf("%s: binary is closed", b.path)
+	insts, err := b.obj.Disassemble(fn)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", b.path, err)
 	}
-	return b.obj.Disassemble(fn)
+	return insts, nil
 }
 
 // Object returns the underlying object file. It shares b's mapping and

@@ -172,7 +172,7 @@ func Compare(old, new *Binary, opts *Options) (*Diff, error) {
 	}
 	for _, b := range []*Binary{old, new} {
 		if b.closed.Load() {
-			return nil, fmt.Errorf("%s: binary is closed", b.path)
+			return nil, fmt.Errorf("%s: %w", b.path, objfile.ErrClosed)
 		}
 	}
 	if old.obj.Arch != new.obj.Arch {
