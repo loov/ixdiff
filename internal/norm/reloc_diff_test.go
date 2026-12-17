@@ -344,6 +344,36 @@ func TestRelocOnly_AgreesWithFullPath(t *testing.T) {
 			image{text: 0x20000, data: sym("pkg.b", 0x26000, 0x100)}, false)
 	}
 
+	// arm: literal pool words and BLX.
+	{
+		const (
+			ldrLit = 0xE59F0000 // LDR R0, [PC, #0]: loads the word at +8
+			bxLR   = 0xE12FFF1E
+		)
+		code := le32(ldrLit, bxLR, 0x30000)
+		add("arm pool word naming a different function", "arm", code, code,
+			image{text: 0x10000, funcs: sym("g1", 0x30000, 0x100)},
+			image{text: 0x20000, funcs: sym("g2", 0x30000, 0x100)}, false)
+		add("arm pool word naming the same function", "arm", code, code,
+			image{text: 0x10000, funcs: sym("g1", 0x30000, 0x100)},
+			image{text: 0x20000, funcs: sym("g1", 0x30000, 0x100)}, true)
+		add("arm pool words naming renumbered generated symbols", "arm",
+			le32(ldrLit, bxLR, 0x40000), le32(ldrLit, bxLR, 0x50000),
+			image{text: 0x10000, data: sym("pkg..stmp_1", 0x40000, 16)},
+			image{text: 0x20000, data: sym("pkg..stmp_2", 0x50000, 16)}, false)
+		add("arm pool words naming the same global", "arm",
+			le32(ldrLit, bxLR, 0x40000), le32(ldrLit, bxLR, 0x50000),
+			image{text: 0x10000, data: sym("pkg.a", 0x40000, 16)},
+			image{text: 0x20000, data: sym("pkg.a", 0x50000, 16)}, true)
+
+		// BLX imm from f+0 to old 0x30000 and new 0x40000.
+		blx := uint32(0xFA000000) | (0x30000-0x10008)/4
+		code = le32(blx, bxLR)
+		add("arm blx naming a different function", "arm", code, code,
+			image{text: 0x10000, funcs: sym("t1", 0x30000, 0x100)},
+			image{text: 0x20000, funcs: sym("t2", 0x40000, 0x100)}, false)
+	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := relocOnlyAgrees(t, tt.arch, tt.old, tt.new, tt.oldImg, tt.newImg); got != tt.want {

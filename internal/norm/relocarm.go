@@ -17,8 +17,18 @@ import "encoding/binary"
 //     symbols per side
 //
 // Anything else fails, leaving the decision to full analysis.
+//
+// The walk assumes ARM-mode code with literal pools inferred from the
+// loads, as objfile.Disassemble decodes a section without mapping
+// symbols or Thumb functions; Go's linker emits neither. An odd
+// address marks Thumb code and fails, but objfile reports function
+// addresses with the Thumb bit cleared and does not export its region
+// map, so Thumb code from cgo or external linking is not detected.
 func relocOnlyARM(oldCode, newCode []byte, oldAddr, newAddr uint64,
 	oldSym, newSym SymLookup, oldData, newData DataLookup) bool {
+	if oldAddr&1 != 0 || newAddr&1 != 0 {
+		return false
+	}
 	pool := armPool(oldCode)
 	n := len(oldCode) &^ 3
 	for i := 0; i < n; i += 4 {
@@ -26,9 +36,14 @@ func relocOnlyARM(oldCode, newCode []byte, oldAddr, newAddr uint64,
 		w := binary.LittleEndian.Uint32(newCode[i:])
 
 		switch {
-		case pool[i]:
+		case pool[i/4]:
 			// A pool word holds an absolute constant patched by
-			// relocation when it is an address.
+			// relocation when it is an address. The loading LDR can
+			// render the value as the symbol it starts, by its raw
+			// name, so the lookup must agree on both sides.
+			if !sameSym(uint64(o), uint64(w), oldSym, newSym) {
+				return false
+			}
 			if o == w {
 				if !sameData(uint64(o), uint64(w), oldData, newData) {
 					return false // same value, different symbol per side
@@ -46,6 +61,11 @@ func relocOnlyARM(oldCode, newCode []byte, oldAddr, newAddr uint64,
 				uint64(o)-oldBase != uint64(w)-newBase {
 				return false
 			}
+
+		case o>>25 == 0x7D || w>>25 == 0x7D:
+			// BLX immediate: a PC-relative call into Thumb code, whose
+			// target this fast path does not resolve.
+			return false
 
 		case armBranch(o) && armBranch(w) && o&0xFF000000 == w&0xFF000000:
 			// B/BL with the same condition and link bit. Checked
@@ -100,37 +120,59 @@ func armBranchTarget(word uint32, funcAddr, off uint64) uint64 {
 	return funcAddr + off + 8 + uint64(imm*4)
 }
 
-// armPool returns the byte offsets of the literal-pool words of
-// ARM-mode code: the words referenced by pc-relative LDR and VLDR
-// loads. Offsets are relative to the start of code, word-aligned.
-func armPool(code []byte) map[int]bool {
-	pool := map[int]bool{}
-	n := len(code) &^ 3
-	for i := 0; i < n; i += 4 {
-		w := binary.LittleEndian.Uint32(code[i:])
-		if w>>28 == 0xF { // unconditional space: PLD etc., not a load
+// armPool marks the literal-pool words of ARM-mode code, indexed by
+// word: the words read by pc-relative LDR and VLDR loads. It follows
+// objfile's inference so both paths split code and data alike: a load
+// never marks itself, and among words that load each other, the
+// earlier one is kept as code.
+func armPool(code []byte) []bool {
+	type load struct{ source, target int }
+	var loads []load
+	n := len(code) / 4
+	targets := make([]bool, n)
+	for i := range n {
+		word := binary.LittleEndian.Uint32(code[4*i:])
+		if word>>28 == 0xF { // unconditional space: PLD etc., not a load
 			continue
 		}
 		var off, size int
 		switch {
-		case w&0x0F7F0000 == 0x051F0000: // LDR Rt, [PC, ±imm12]
-			off, size = int(w&0xFFF), 4
-		case w&0x0F3F0E00 == 0x0D1F0A00: // VLDR Fd, [PC, ±imm8*4]
-			off, size = int(w&0xFF)*4, 4
-			if w&0x100 != 0 { // double precision
+		case word&0x0F7F0000 == 0x051F0000: // LDR Rt, [PC, ±imm12]
+			off, size = int(word&0xFFF), 4
+		case word&0x0F3F0E00 == 0x0D1F0A00: // VLDR Fd, [PC, ±imm8*4]
+			off, size = int(word&0xFF)*4, 4
+			if word&0x100 != 0 { // double precision
 				size = 8
 			}
 		default:
 			continue
 		}
-		if w&0x00800000 == 0 { // U bit clear: subtract the offset
+		if word&0x00800000 == 0 { // U bit clear: subtract the offset
 			off = -off
 		}
-		target := i + 8 + off
+		target := 4*i + 8 + off
 		for j := 0; j < size; j += 4 {
-			if p := target + j; 0 <= p && p+4 <= n {
-				pool[p] = true
+			// Unaligned targets fall outside the walk's word grid;
+			// objfile ignores them too, as its pool is keyed by the
+			// offsets it decodes at.
+			if p := target + j; p != 4*i && 0 <= p && p+4 <= 4*n && p%4 == 0 {
+				loads = append(loads, load{i, p / 4})
+				targets[p/4] = true
 			}
+		}
+	}
+	// Prefer loads whose sources are unambiguous. For mutually
+	// referring words, prefer code at the beginning of the function.
+	pool := make([]bool, n)
+	for _, l := range loads {
+		if !targets[l.source] {
+			pool[l.target] = true
+		}
+	}
+	for _, l := range loads {
+		if !pool[l.source] && targets[l.target] {
+			targets[l.source] = false // committed to code
+			pool[l.target] = true
 		}
 	}
 	return pool
