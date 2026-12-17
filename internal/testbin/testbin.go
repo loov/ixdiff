@@ -86,14 +86,17 @@ func cached(cfg Config) func() (string, error) {
 	return once
 }
 
-// cacheRoot returns the directory that holds cached sources and binaries.
+// cacheRoot returns the directory that holds cached sources and
+// binaries. Without a per-user cache directory it falls back to a
+// private temporary directory for this process: a fixed name in the
+// shared temp directory could be planted by another user.
 func cacheRoot() (string, error) {
 	dir, err := os.UserCacheDir()
 	if err != nil {
-		dir = os.TempDir()
+		return os.MkdirTemp("", "ixdiff-testbin-*")
 	}
 	dir = filepath.Join(dir, "ixdiff-testbin")
-	return dir, os.MkdirAll(dir, 0o755)
+	return dir, os.MkdirAll(dir, 0o700)
 }
 
 // buildEnv pins every environment variable that changes what go build
