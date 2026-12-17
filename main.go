@@ -130,8 +130,7 @@ type cmdDiff struct {
 }
 
 // setState marks the states kept by a --state value, initializing the
-// set on first use. "changed" also keeps relocation-only pairs, which
-// the tables display as changed.
+// set on first use.
 func (c *cmdDiff) setState(states ...ixdiff.State) {
 	if c.stateSet == nil {
 		c.stateSet = map[ixdiff.State]bool{}
@@ -143,14 +142,14 @@ func (c *cmdDiff) setState(states ...ixdiff.State) {
 
 // Setup declares the flags and arguments for the diff command.
 func (c *cmdDiff) Setup(params clingy.Parameters) {
-	c.fns = params.Flag("fn", "diff the function with this name or substring (repeatable)", []string(nil),
+	c.fns = params.Flag("fn", "diff the function with this name or substring", []string(nil),
 		clingy.Repeated).([]string)
-	c.filters = params.Flag("filter", "limit the summary to functions containing this substring, ~regexp (repeatable)", []string(nil),
+	c.filters = params.Flag("filter", "limit the summary to functions containing this substring, ~regexp", []string(nil),
 		clingy.Repeated).([]string)
 	c.top = params.Flag("top", "number of functions to list in ranking tables", defaultTop,
 		clingy.Transform(strconv.Atoi)).(int)
 	c.sortBy = params.Flag("sort", "ranking order for tables: size, insts, spills, slots, or name", "size").(string)
-	c.states = params.Flag("state", "limit tables to functions in this state: changed, added, or removed (repeatable)", []string(nil),
+	c.states = params.Flag("state", "limit tables to functions in this state: changed, added, or removed", []string(nil),
 		clingy.Repeated).([]string)
 	c.maskSP = params.Flag("mask-sp", "ignore stack-offset shifts caused by frame size changes", false,
 		clingy.Transform(strconv.ParseBool), clingy.Boolean).(bool)
@@ -198,6 +197,7 @@ func (c *cmdDiff) Execute(ctx context.Context) (err error) {
 	for _, s := range c.states {
 		switch s {
 		case "changed":
+			// Relocation-only pairs display as changed in the tables.
 			c.setState(ixdiff.Changed, ixdiff.RelocationOnly)
 		case "added":
 			c.setState(ixdiff.Added)

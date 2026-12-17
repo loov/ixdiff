@@ -84,6 +84,9 @@ func writeStats(w io.Writer, bin *ixdiff.Binary, top int) error {
 	if len(ranked) > top {
 		ranked = ranked[:top]
 	}
+	if len(ranked) == 0 {
+		return nil
+	}
 	fmt.Fprintf(w, "\ntop %d functions by size:\n", len(ranked))
 	for _, f := range ranked {
 		fmt.Fprintf(w, "  %8d bytes  %s\n", f.Size, f.Name)

@@ -34,7 +34,7 @@ func parse(t *testing.T, args ...string) (*cmdDiff, error) {
 		},
 		Stdout: new(strings.Builder),
 		Stderr: new(strings.Builder),
-	}.Run(context.Background(), nil)
+	}.Run(t.Context(), nil)
 	return got, err
 }
 
@@ -83,7 +83,7 @@ func TestHelp_MatchesGolden(t *testing.T) {
 		Args:   []string{"-h"},
 		Stdout: &stdout,
 		Stderr: new(strings.Builder),
-	}.Run(context.Background(), nil)
+	}.Run(t.Context(), nil)
 	if err != nil {
 		t.Fatalf("run -h: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestHelp_MatchesGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	if diff := cmp.Diff(string(want), stdout.String()); diff != "" {
-		t.Errorf("help output drifted from %s (-want +got);\nupdate README.md and rerun with -update:\n%s", golden, diff)
+		t.Errorf("help output drifted from %s (-want +got);\nupdate README.md and rerun with go test . -update:\n%s", golden, diff)
 	}
 }
 
@@ -108,8 +108,8 @@ func TestCmdDiff_Execute_RejectsUnknownSortOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if err := got.Execute(context.Background()); err == nil {
-		t.Error("expected error for --sort bogus, got nil")
+	if err := got.Execute(t.Context()); err == nil || !strings.Contains(err.Error(), "unknown sort order") {
+		t.Errorf("Execute with --sort bogus = %v, want an unknown sort order error", err)
 	}
 }
 
@@ -118,7 +118,7 @@ func TestCmdDiff_Execute_RejectsNegativeTop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	err = got.Execute(context.Background())
+	err = got.Execute(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "--top") {
 		t.Errorf("Execute with --top -1 = %v, want a --top error", err)
 	}
@@ -129,7 +129,7 @@ func TestCmdDiff_Execute_SingleBinaryRejectsComparisonFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	err = got.Execute(context.Background())
+	err = got.Execute(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "--filter, --json") {
 		t.Errorf("Execute = %v, want an error naming --filter and --json", err)
 	}
@@ -327,5 +327,12 @@ func TestRunCLI_ProfileWriteErrorsFail(t *testing.T) {
 		if code != 1 || !strings.Contains(stderr.String(), "prof.out") {
 			t.Errorf("%s to a missing dir: code %d, stderr %q; want exit 1 naming the file", flag, code, stderr.String())
 		}
+	}
+}
+
+func TestPipeline_SingleBinaryTopZeroOmitsTable(t *testing.T) {
+	bin := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64"})
+	if out := run(t, "--top", "0", bin); strings.Contains(out, "functions by size") {
+		t.Errorf("--top 0 printed a function table header:\n%s", out)
 	}
 }

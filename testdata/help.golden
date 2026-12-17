@@ -6,11 +6,11 @@ Arguments:
     new    path to the changed binary; omitted: report on old alone
 
 Flags:
-        --fn string        diff the function with this name or substring (repeatable) (repeated)
-        --filter string    limit the summary to functions containing this substring, ~regexp (repeatable) (repeated)
+        --fn string        diff the function with this name or substring (repeated)
+        --filter string    limit the summary to functions containing this substring, ~regexp (repeated)
         --top int          number of functions to list in ranking tables (default 100)
         --sort string      ranking order for tables: size, insts, spills, slots, or name (default "size")
-        --state string     limit tables to functions in this state: changed, added, or removed (repeatable) (repeated)
+        --state string     limit tables to functions in this state: changed, added, or removed (repeated)
         --mask-sp          ignore stack-offset shifts caused by frame size changes
         --json             emit machine-readable JSON instead of text
         --side-by-side     show function diffs as two columns
