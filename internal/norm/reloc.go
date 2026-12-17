@@ -1,6 +1,7 @@
 package norm
 
 import (
+	"bytes"
 	"encoding/binary"
 	"strings"
 )
@@ -52,9 +53,10 @@ func dataMasked(name string, size uint64) bool {
 // so a call or load retargeted to a different symbol is never
 // mistaken for relocation.
 //
-// Architectures without a fast path (s390x; ppc64, whose ADDIS/ADD
-// pairs would need tracking analogous to arm64 ADRP) always report
-// false and rely on full analysis; that costs speed, not correctness.
+// Architectures without a fast path (every one not in the switch
+// below, such as ppc64, whose ADDIS/ADD pairs would need tracking
+// analogous to arm64 ADRP, s390x, riscv32 and wasm) always report false
+// and rely on full analysis; that costs speed, not correctness.
 func RelocOnly(arch string, oldCode, newCode []byte, oldAddr, newAddr uint64,
 	oldSym, newSym SymLookup, oldData, newData DataLookup) bool {
 	if len(oldCode) != len(newCode) {
@@ -74,9 +76,8 @@ func RelocOnly(arch string, oldCode, newCode []byte, oldAddr, newAddr uint64,
 	case "arm":
 		return relocOnlyARM(oldCode, newCode, oldAddr, newAddr, oldSym, newSym, oldData, newData)
 	default:
-		// No fast path for s390x: its variable-length encoding has no
-		// cheap word-by-word walk, so triage always falls back to
-		// full analysis. Only a missed speedup, never wrong.
+		// No fast path: full analysis decides. Only a missed
+		// speedup, never wrong.
 		return false
 	}
 }
@@ -124,62 +125,50 @@ func relocOnlyARM64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 
 	n := len(oldCode) &^ 3
 	for i := 0; i < n; i += 4 {
-		o := binary.LittleEndian.Uint32(oldCode[i:])
-		w := binary.LittleEndian.Uint32(newCode[i:])
-		rn := o >> 5 & 0x1F
+		ow := binary.LittleEndian.Uint32(oldCode[i:])
+		nw := binary.LittleEndian.Uint32(newCode[i:])
+		rn := ow >> 5 & 0x1F
 
 		switch {
-		case o&armADRMask == armADRP && w&armADRMask == armADRP && o&0x1F == w&0x1F:
+		case ow&armADRMask == armADRP && nw&armADRMask == armADRP && ow&0x1F == nw&0x1F:
 			// Register 31 in the Rd field of ADRP is XZR: such an
 			// ADRP materializes nothing, and a later load/store
 			// whose base field holds 31 means SP, not a page.
-			if rd := o & 0x1F; rd != 31 {
-				oldPage[rd] = adrpTarget(o, oldAddr+uint64(i))
-				newPage[rd] = adrpTarget(w, newAddr+uint64(i))
+			if rd := ow & 0x1F; rd != 31 {
+				oldPage[rd] = adrpTarget(ow, oldAddr+uint64(i))
+				newPage[rd] = adrpTarget(nw, newAddr+uint64(i))
 				tracked |= 1 << rd
 			}
 			continue
 
-		case o&armBMask == armB && w&armBMask == armB,
-			o&armBMask == armBL && w&armBMask == armBL:
+		case ow&armBMask == armB && nw&armBMask == armB,
+			ow&armBMask == armBL && nw&armBMask == armBL:
 			// Checked before the identical-word shortcut: with the
 			// functions at different addresses, an identical
 			// displacement reaches a different target, which can
 			// resolve to a different symbol per side.
-			oldTarget := branchTarget(o, oldAddr, uint64(i))
-			newTarget := branchTarget(w, newAddr, uint64(i))
-			intraOld := within(oldTarget, oldAddr, uint64(len(oldCode)))
-			intraNew := within(newTarget, newAddr, uint64(len(oldCode)))
-			if intraOld || intraNew {
-				if o != w || !intraOld || !intraNew {
-					return false // retargeted intra-function branch
-				}
-				break
-			}
-			oldName, oldBase := oldSym(oldTarget)
-			newName, newBase := newSym(newTarget)
-			if oldName == "" || oldName != newName ||
-				oldTarget-oldBase != newTarget-newBase {
-				return false // different callee
+			if !sameBranch(branchTarget(ow, oldAddr, uint64(i)), branchTarget(nw, newAddr, uint64(i)),
+				oldAddr, newAddr, uint64(len(oldCode)), oldSym, newSym) {
+				return false
 			}
 
-		case o == w && tracked&(1<<rn) == 0:
+		case ow == nw && tracked&(1<<rn) == 0:
 			// Identical and independent of any page register.
 
-		case o&^armImm12 == w&^armImm12 && tracked&(1<<rn) != 0 &&
-			o&armAddMask == armAdd && w&armAddMask == armAdd:
-			if !sameData(oldPage[rn]+uint64(o>>10&0xFFF), newPage[rn]+uint64(w>>10&0xFFF),
+		case ow&^armImm12 == nw&^armImm12 && tracked&(1<<rn) != 0 &&
+			ow&armAddMask == armAdd && nw&armAddMask == armAdd:
+			if !sameData(oldPage[rn]+uint64(ow>>10&0xFFF), newPage[rn]+uint64(nw>>10&0xFFF),
 				oldData, newData) {
 				return false
 			}
 
-		case o&^armImm12 == w&^armImm12 && tracked&(1<<rn) != 0 &&
-			o&armLdStMask == armLdSt:
-			scale, ok := arm64LdStScale(o)
+		case ow&^armImm12 == nw&^armImm12 && tracked&(1<<rn) != 0 &&
+			ow&armLdStMask == armLdSt:
+			scale, ok := arm64LdStScale(ow)
 			if !ok {
 				return false
 			}
-			if !sameData(oldPage[rn]+uint64(o>>10&0xFFF)<<scale, newPage[rn]+uint64(w>>10&0xFFF)<<scale,
+			if !sameData(oldPage[rn]+uint64(ow>>10&0xFFF)<<scale, newPage[rn]+uint64(nw>>10&0xFFF)<<scale,
 				oldData, newData) {
 				return false
 			}
@@ -190,8 +179,8 @@ func relocOnlyARM64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			return false
 		}
 
-		if rd := o & 0x1F; tracked&(1<<rd) != 0 {
-			writes, known := arm64WritesRt(o)
+		if rd := ow & 0x1F; tracked&(1<<rd) != 0 {
+			writes, known := arm64WritesRt(ow)
 			if !known {
 				return false
 			}
@@ -201,12 +190,7 @@ func relocOnlyARM64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 		}
 	}
 	// A trailing partial word must match exactly.
-	for i := n; i < len(oldCode); i++ {
-		if oldCode[i] != newCode[i] {
-			return false
-		}
-	}
-	return true
+	return bytes.Equal(oldCode[n:], newCode[n:])
 }
 
 // arm64WritesRt reports whether the full path stops resolving the
@@ -314,59 +298,47 @@ func relocOnlyRISCV64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 
 	n := len(oldCode) &^ 3
 	for i := 0; i < n; i += 4 {
-		o := binary.LittleEndian.Uint32(oldCode[i:])
-		w := binary.LittleEndian.Uint32(newCode[i:])
-		rs1 := o >> 15 & 0x1F
-		if o&3 != 3 || w&3 != 3 {
+		ow := binary.LittleEndian.Uint32(oldCode[i:])
+		nw := binary.LittleEndian.Uint32(newCode[i:])
+		rs1 := ow >> 15 & 0x1F
+		if ow&3 != 3 || nw&3 != 3 {
 			return false // compressed instruction
 		}
 
 		switch {
-		case o&rvOpMask == rvAUIPC && w&rvOpMask == rvAUIPC && o&rvRdMask == w&rvRdMask:
+		case ow&rvOpMask == rvAUIPC && nw&rvOpMask == rvAUIPC && ow&rvRdMask == nw&rvRdMask:
 			// X0 is the hardwired zero register: an AUIPC writing it
 			// materializes nothing, and instructions reading X0
 			// afterwards read a constant zero, not the page.
-			if rd := o >> 7 & 0x1F; rd != 0 {
-				oldPage[rd] = auipcTarget(o, oldAddr+uint64(i))
-				newPage[rd] = auipcTarget(w, newAddr+uint64(i))
+			if rd := ow >> 7 & 0x1F; rd != 0 {
+				oldPage[rd] = auipcTarget(ow, oldAddr+uint64(i))
+				newPage[rd] = auipcTarget(nw, newAddr+uint64(i))
 				tracked |= 1 << rd
 			}
 			continue
 
-		case o&rvOpMask == rvJAL && w&rvOpMask == rvJAL && o&rvRdMask == w&rvRdMask:
+		case ow&rvOpMask == rvJAL && nw&rvOpMask == rvJAL && ow&rvRdMask == nw&rvRdMask:
 			// Checked before the identical-word shortcut: with the
 			// functions at different addresses, an identical
 			// displacement reaches a different target, which can
 			// resolve to a different symbol per side.
-			oldTarget := jalTarget(o, oldAddr, uint64(i))
-			newTarget := jalTarget(w, newAddr, uint64(i))
-			intraOld := within(oldTarget, oldAddr, uint64(len(oldCode)))
-			intraNew := within(newTarget, newAddr, uint64(len(oldCode)))
-			if intraOld || intraNew {
-				if o != w || !intraOld || !intraNew {
-					return false // retargeted intra-function branch
-				}
-				break
-			}
-			oldName, oldBase := oldSym(oldTarget)
-			newName, newBase := newSym(newTarget)
-			if oldName == "" || oldName != newName ||
-				oldTarget-oldBase != newTarget-newBase {
-				return false // different callee
-			}
-
-		case o == w && tracked&(1<<rs1) == 0:
-			// Identical and independent of any page register.
-
-		case o&^uint32(rvImmI) == w&^uint32(rvImmI) && tracked&(1<<rs1) != 0 &&
-			(o&rvAddiMask == rvADDI || o&rvOpMask == rvLoad):
-			if !sameData(oldPage[rs1]+immI(o), newPage[rs1]+immI(w), oldData, newData) {
+			if !sameBranch(jalTarget(ow, oldAddr, uint64(i)), jalTarget(nw, newAddr, uint64(i)),
+				oldAddr, newAddr, uint64(len(oldCode)), oldSym, newSym) {
 				return false
 			}
 
-		case o&^uint32(rvImmS) == w&^uint32(rvImmS) && tracked&(1<<rs1) != 0 &&
-			o&rvOpMask == rvStore:
-			if !sameData(oldPage[rs1]+immS(o), newPage[rs1]+immS(w), oldData, newData) {
+		case ow == nw && tracked&(1<<rs1) == 0:
+			// Identical and independent of any page register.
+
+		case ow&^uint32(rvImmI) == nw&^uint32(rvImmI) && tracked&(1<<rs1) != 0 &&
+			(ow&rvAddiMask == rvADDI || ow&rvOpMask == rvLoad):
+			if !sameData(oldPage[rs1]+immI(ow), newPage[rs1]+immI(nw), oldData, newData) {
+				return false
+			}
+
+		case ow&^uint32(rvImmS) == nw&^uint32(rvImmS) && tracked&(1<<rs1) != 0 &&
+			ow&rvOpMask == rvStore:
+			if !sameData(oldPage[rs1]+immS(ow), newPage[rs1]+immS(nw), oldData, newData) {
 				return false
 			}
 
@@ -376,8 +348,8 @@ func relocOnlyRISCV64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			return false
 		}
 
-		if rd := o >> 7 & 0x1F; tracked&(1<<rd) != 0 {
-			writes, known := rvWritesRd(o)
+		if rd := ow >> 7 & 0x1F; tracked&(1<<rd) != 0 {
+			writes, known := rvWritesRd(ow)
 			if !known {
 				return false
 			}
@@ -409,7 +381,7 @@ func rvWritesRd(word uint32) (writes, known bool) {
 // auipcTarget computes the address produced by an AUIPC word at pc:
 // pc plus the sign-extended upper immediate shifted left by 12.
 func auipcTarget(word uint32, pc uint64) uint64 {
-	return pc + uint64(int64(int32(word&0xFFFF_F000)))
+	return pc + uint64(signExt(word>>12, 20)<<12)
 }
 
 // jalTarget computes the absolute target of the JAL word at offset
@@ -417,17 +389,17 @@ func auipcTarget(word uint32, pc uint64) uint64 {
 // scrambled J-type bit order.
 func jalTarget(word uint32, funcAddr, off uint64) uint64 {
 	imm := word>>31<<20 | word>>12&0xFF<<12 | word>>20&1<<11 | word>>21&0x3FF<<1
-	return funcAddr + off + uint64(int64(int32(imm<<11))>>11) // sign-extend 21 bits
+	return funcAddr + off + uint64(signExt(imm, 21))
 }
 
 // immI extracts the sign-extended I-type immediate of word.
 func immI(word uint32) uint64 {
-	return uint64(int64(int32(word)) >> 20)
+	return uint64(signExt(word>>20, 12))
 }
 
 // immS extracts the sign-extended S-type immediate of word.
 func immS(word uint32) uint64 {
-	return uint64(int64(int32(word))>>25<<5 | int64(word>>7&0x1F))
+	return uint64(signExt(word>>25<<5|word>>7&0x1F, 12))
 }
 
 // sameData reports whether two addresses render identically under the
@@ -443,8 +415,8 @@ func sameData(oldAddr, newAddr uint64, oldData, newData DataLookup) bool {
 	if oldMasked || newMasked {
 		return oldMasked == newMasked
 	}
-	return maskGenNumber(oldName) == maskGenNumber(newName) &&
-		oldAddr-oldBase == newAddr-newBase
+	return oldAddr-oldBase == newAddr-newBase &&
+		(oldName == newName || maskGenNumber(oldName) == maskGenNumber(newName))
 }
 
 // loong64 instruction encodings, per the LoongArch reference manual.
@@ -491,60 +463,40 @@ func relocOnlyLoong64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 
 	n := len(oldCode) &^ 3
 	for i := 0; i < n; i += 4 {
-		o := binary.LittleEndian.Uint32(oldCode[i:])
-		w := binary.LittleEndian.Uint32(newCode[i:])
-		rj := o >> 5 & 0x1F
+		ow := binary.LittleEndian.Uint32(oldCode[i:])
+		nw := binary.LittleEndian.Uint32(newCode[i:])
+		rj := ow >> 5 & 0x1F
 
 		switch {
-		case o&loongPCMask == loongPCALA && w&loongPCMask == loongPCALA && o&0x1F == w&0x1F:
+		case ow&loongPCMask == loongPCALA && nw&loongPCMask == loongPCALA && ow&0x1F == nw&0x1F:
 			// R0 is the hardwired zero register: a PCALAU12I writing
 			// it materializes nothing, and instructions reading R0
 			// afterwards read a constant zero, not the page.
-			if rd := o & 0x1F; rd != 0 {
-				oldPage[rd] = pcalaTarget(o, oldAddr+uint64(i))
-				newPage[rd] = pcalaTarget(w, newAddr+uint64(i))
+			if rd := ow & 0x1F; rd != 0 {
+				oldPage[rd] = pcalaTarget(ow, oldAddr+uint64(i))
+				newPage[rd] = pcalaTarget(nw, newAddr+uint64(i))
 				tracked |= 1 << rd
 			}
 			continue
 
-		case o&loongBMask == loongB && w&loongBMask == loongB,
-			o&loongBMask == loongBL && w&loongBMask == loongBL:
+		case ow&loongBMask == loongB && nw&loongBMask == loongB,
+			ow&loongBMask == loongBL && nw&loongBMask == loongBL:
 			// Checked before the identical-word shortcut: with the
 			// functions at different addresses, an identical
 			// displacement reaches a different target, which can
 			// resolve to a different symbol per side.
-			oldTarget := branch26Target(o, oldAddr, uint64(i))
-			newTarget := branch26Target(w, newAddr, uint64(i))
-			intraOld := within(oldTarget, oldAddr, uint64(len(oldCode)))
-			intraNew := within(newTarget, newAddr, uint64(len(oldCode)))
-			if intraOld || intraNew {
-				if o != w || !intraOld || !intraNew {
-					return false // retargeted intra-function branch
-				}
-				break
-			}
-			oldName, oldBase := oldSym(oldTarget)
-			newName, newBase := newSym(newTarget)
-			if oldName == "" || oldName != newName ||
-				oldTarget-oldBase != newTarget-newBase {
-				return false // different callee
-			}
-
-		case o == w && tracked&(1<<rj) == 0:
-			// Identical and independent of any page register.
-
-		case o&^uint32(loongSi12) == w&^uint32(loongSi12) && tracked&(1<<rj) != 0 &&
-			o&loongAddMask == loongAdd && w&loongAddMask == loongAdd:
-			if !sameData(oldPage[rj]+uint64(signExt(o>>10&0xFFF, 12)),
-				newPage[rj]+uint64(signExt(w>>10&0xFFF, 12)),
-				oldData, newData) {
+			if !sameBranch(branch26Target(ow, oldAddr, uint64(i)), branch26Target(nw, newAddr, uint64(i)),
+				oldAddr, newAddr, uint64(len(oldCode)), oldSym, newSym) {
 				return false
 			}
 
-		case o&^uint32(loongSi12) == w&^uint32(loongSi12) && tracked&(1<<rj) != 0 &&
-			o&loongLdStMask == loongLdSt:
-			if !sameData(oldPage[rj]+uint64(signExt(o>>10&0xFFF, 12)),
-				newPage[rj]+uint64(signExt(w>>10&0xFFF, 12)),
+		case ow == nw && tracked&(1<<rj) == 0:
+			// Identical and independent of any page register.
+
+		case ow&^uint32(loongSi12) == nw&^uint32(loongSi12) && tracked&(1<<rj) != 0 &&
+			(ow&loongAddMask == loongAdd || ow&loongLdStMask == loongLdSt && ow>>22&0xF != 11): // not preld
+			if !sameData(oldPage[rj]+uint64(signExt(ow>>10&0xFFF, 12)),
+				newPage[rj]+uint64(signExt(nw>>10&0xFFF, 12)),
 				oldData, newData) {
 				return false
 			}
@@ -555,8 +507,8 @@ func relocOnlyLoong64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			return false
 		}
 
-		if rd := o & 0x1F; tracked&(1<<rd) != 0 {
-			writes, known := loongWritesRd(o)
+		if rd := ow & 0x1F; tracked&(1<<rd) != 0 {
+			writes, known := loongWritesRd(ow)
 			if !known {
 				return false
 			}
@@ -566,12 +518,7 @@ func relocOnlyLoong64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 		}
 	}
 	// A trailing partial word must match exactly.
-	for i := n; i < len(oldCode); i++ {
-		if oldCode[i] != newCode[i] {
-			return false
-		}
-	}
-	return true
+	return bytes.Equal(oldCode[n:], newCode[n:])
 }
 
 // loongWritesRd reports whether the full path stops resolving the
@@ -622,18 +569,33 @@ func signExt(v uint32, bits uint) int64 {
 func adrpTarget(word uint32, pc uint64) uint64 {
 	immlo := word >> 29 & 3
 	immhi := word >> 5 & 0x7FFFF
-	imm := int64(int32(immhi<<13|immlo<<11)) >> 11 // sign-extend 21 bits
-	return pc&^0xFFF + uint64(imm)<<12
+	return pc&^0xFFF + uint64(signExt(immhi<<2|immlo, 21)<<12)
 }
 
 // branchTarget computes the absolute target of the B/BL word at
 // offset off. imm26 is a signed word offset from the instruction.
 func branchTarget(word uint32, funcAddr, off uint64) uint64 {
-	imm := int64(int32(word<<6) >> 6) // sign-extend 26 bits
-	return funcAddr + off + uint64(imm*4)
+	return funcAddr + off + uint64(signExt(word&0x3FFFFFF, 26)*4)
 }
 
-// within reports whether addr lies in [base, base+size).
+// within reports whether addr lies in [base, base+size). Measuring
+// the distance avoids wrapping at the top of the address space.
 func within(addr, base, size uint64) bool {
-	return addr >= base && addr < base+size
+	return addr-base < size
+}
+
+// sameBranch reports whether a PC-relative branch from the function at
+// oldAddr and newAddr, both size bytes long, reaches the same place on
+// both sides: an intra-function target at the same offset, or the same
+// symbol at the same offset outside the function. An intra-function
+// branch that moved is a real change.
+func sameBranch(oldTarget, newTarget, oldAddr, newAddr, size uint64, oldSym, newSym SymLookup) bool {
+	intraOld := within(oldTarget, oldAddr, size)
+	intraNew := within(newTarget, newAddr, size)
+	if intraOld || intraNew {
+		return intraOld && intraNew && oldTarget-oldAddr == newTarget-newAddr
+	}
+	oldName, oldBase := oldSym(oldTarget)
+	newName, newBase := newSym(newTarget)
+	return oldName != "" && oldName == newName && oldTarget-oldBase == newTarget-newBase
 }

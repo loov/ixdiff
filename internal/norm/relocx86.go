@@ -64,22 +64,9 @@ func relocOnlyX86(oldCode, newCode []byte, oldAddr, newAddr uint64,
 					return false
 				}
 				end := uint64(off + oi.Len)
-				oldTarget := oldAddr + end + uint64(int64(oarg))
-				newTarget := newAddr + end + uint64(int64(narg))
-				intraOld := within(oldTarget, oldAddr, uint64(len(oldCode)))
-				intraNew := within(newTarget, newAddr, uint64(len(oldCode)))
-				if intraOld || intraNew {
-					// Intra-function branches must agree exactly.
-					if oarg != narg || !intraOld || !intraNew {
-						return false
-					}
-					continue
-				}
-				oldName, oldBase := oldSym(oldTarget)
-				newName, newBase := newSym(newTarget)
-				if oldName == "" || oldName != newName ||
-					oldTarget-oldBase != newTarget-newBase {
-					return false // different callee
+				if !sameBranch(oldAddr+end+uint64(int64(oarg)), newAddr+end+uint64(int64(narg)),
+					oldAddr, newAddr, uint64(len(oldCode)), oldSym, newSym) {
+					return false
 				}
 
 			case x86asm.Mem:

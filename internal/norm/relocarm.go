@@ -1,6 +1,9 @@
 package norm
 
-import "encoding/binary"
+import (
+	"bytes"
+	"encoding/binary"
+)
 
 // relocOnlyARM walks both 32-bit ARM bodies word by word. Differing
 // words are accepted only when the difference is confined to a field
@@ -32,8 +35,8 @@ func relocOnlyARM(oldCode, newCode []byte, oldAddr, newAddr uint64,
 	pool := armPool(oldCode)
 	n := len(oldCode) &^ 3
 	for i := 0; i < n; i += 4 {
-		o := binary.LittleEndian.Uint32(oldCode[i:])
-		w := binary.LittleEndian.Uint32(newCode[i:])
+		ow := binary.LittleEndian.Uint32(oldCode[i:])
+		nw := binary.LittleEndian.Uint32(newCode[i:])
 
 		switch {
 		case pool[i/4]:
@@ -41,11 +44,11 @@ func relocOnlyARM(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			// relocation when it is an address. The loading LDR can
 			// render the value as the symbol it starts, by its raw
 			// name, so the lookup must agree on both sides.
-			if !sameSym(uint64(o), uint64(w), oldSym, newSym) {
+			if !sameSym(uint64(ow), uint64(nw), oldSym, newSym) {
 				return false
 			}
-			if o == w {
-				if !sameData(uint64(o), uint64(w), oldData, newData) {
+			if ow == nw {
+				if !sameData(uint64(ow), uint64(nw), oldData, newData) {
 					return false // same value, different symbol per side
 				}
 				continue
@@ -54,43 +57,29 @@ func relocOnlyARM(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			// symbol: unresolved values render as raw or masked hex,
 			// whose equality this fast path cannot judge without the
 			// address ranges of the binaries.
-			oldName, oldBase, oldSize := oldData(uint64(o))
-			newName, newBase, newSize := newData(uint64(w))
-			if dataMasked(oldName, oldSize) || dataMasked(newName, newSize) ||
-				maskGenNumber(oldName) != maskGenNumber(newName) ||
-				uint64(o)-oldBase != uint64(w)-newBase {
+			// sameData then rules out a masked new side.
+			name, _, size := oldData(uint64(ow))
+			if dataMasked(name, size) || !sameData(uint64(ow), uint64(nw), oldData, newData) {
 				return false
 			}
 
-		case o>>25 == 0x7D || w>>25 == 0x7D:
+		case ow>>25 == 0x7D || nw>>25 == 0x7D:
 			// BLX immediate: a PC-relative call into Thumb code, whose
 			// target this fast path does not resolve.
 			return false
 
-		case armBranch(o) && armBranch(w) && o&0xFF000000 == w&0xFF000000:
+		case armBranch(ow) && armBranch(nw) && ow&0xFF000000 == nw&0xFF000000:
 			// B/BL with the same condition and link bit. Checked
 			// before the identical-word shortcut: with the functions
 			// at different addresses, an identical displacement
 			// reaches a different target, which can resolve to a
 			// different symbol per side.
-			oldTarget := armBranchTarget(o, oldAddr, uint64(i))
-			newTarget := armBranchTarget(w, newAddr, uint64(i))
-			intraOld := within(oldTarget, oldAddr, uint64(len(oldCode)))
-			intraNew := within(newTarget, newAddr, uint64(len(oldCode)))
-			if intraOld || intraNew {
-				if o != w || !intraOld || !intraNew {
-					return false // retargeted intra-function branch
-				}
-				break
-			}
-			oldName, oldBase := oldSym(oldTarget)
-			newName, newBase := newSym(newTarget)
-			if oldName == "" || oldName != newName ||
-				oldTarget-oldBase != newTarget-newBase {
-				return false // different callee
+			if !sameBranch(armBranchTarget(ow, oldAddr, uint64(i)), armBranchTarget(nw, newAddr, uint64(i)),
+				oldAddr, newAddr, uint64(len(oldCode)), oldSym, newSym) {
+				return false
 			}
 
-		case o == w:
+		case ow == nw:
 			// Identical and position-independent.
 
 		default:
@@ -98,12 +87,7 @@ func relocOnlyARM(oldCode, newCode []byte, oldAddr, newAddr uint64,
 		}
 	}
 	// A trailing partial word must match exactly.
-	for i := n; i < len(oldCode); i++ {
-		if oldCode[i] != newCode[i] {
-			return false
-		}
-	}
-	return true
+	return bytes.Equal(oldCode[n:], newCode[n:])
 }
 
 // armBranch reports whether word encodes a conditional B or BL. The
@@ -116,8 +100,7 @@ func armBranch(word uint32) bool {
 // offset off. imm24 is a signed word offset from pc, which on arm
 // reads eight bytes ahead of the instruction.
 func armBranchTarget(word uint32, funcAddr, off uint64) uint64 {
-	imm := int64(int32(word<<8) >> 8) // sign-extend 24 bits
-	return funcAddr + off + 8 + uint64(imm*4)
+	return funcAddr + off + 8 + uint64(signExt(word&0xFFFFFF, 24)*4)
 }
 
 // armPool marks the literal-pool words of ARM-mode code, indexed by
