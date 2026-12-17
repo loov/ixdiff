@@ -36,7 +36,7 @@ func Example() {
 			log.Fatal(err)
 		}
 		for _, l := range lines {
-			fmt.Printf("%c %s\n", " -+"[l.Op], l.Text)
+			fmt.Printf("%c %s\n", l.Op.Marker(), l.Text)
 		}
 	}
 }

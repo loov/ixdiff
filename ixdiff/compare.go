@@ -61,6 +61,36 @@ const (
 	Insert
 )
 
+// String returns the name of the edit kind: "equal", "delete" or
+// "insert".
+func (op EditOp) String() string {
+	switch op {
+	case Equal:
+		return "equal"
+	case Delete:
+		return "delete"
+	case Insert:
+		return "insert"
+	default:
+		return "unknown"
+	}
+}
+
+// Marker returns the unified-diff prefix of the edit kind: ' ' for
+// Equal, '-' for Delete, '+' for Insert, and '?' otherwise.
+func (op EditOp) Marker() rune {
+	switch op {
+	case Equal:
+		return ' '
+	case Delete:
+		return '-'
+	case Insert:
+		return '+'
+	default:
+		return '?'
+	}
+}
+
 // Line is one line of a function diff: an edit with the addresses of
 // the instructions it came from, so every line can be cross-referenced
 // with objdump or a profiler. OldAddr is zero for inserts and NewAddr

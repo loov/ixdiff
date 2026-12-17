@@ -62,3 +62,25 @@ func TestOpCount_DeltaAndAdd(t *testing.T) {
 		t.Errorf("Compact left %v, want empty", total)
 	}
 }
+
+func TestEditOp_StringAndMarker(t *testing.T) {
+	tests := []struct {
+		op     EditOp
+		name   string
+		marker rune
+	}{
+		{Equal, "equal", ' '},
+		{Delete, "delete", '-'},
+		{Insert, "insert", '+'},
+		{EditOp(-1), "unknown", '?'},
+		{Insert + 1, "unknown", '?'},
+	}
+	for _, tt := range tests {
+		if got := tt.op.String(); got != tt.name {
+			t.Errorf("EditOp(%d).String() = %q, want %q", int(tt.op), got, tt.name)
+		}
+		if got := tt.op.Marker(); got != tt.marker {
+			t.Errorf("EditOp(%d).Marker() = %q, want %q", int(tt.op), got, tt.marker)
+		}
+	}
+}
