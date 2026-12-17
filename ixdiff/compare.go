@@ -415,8 +415,7 @@ func analyze(pairs []*fndiff.Pair, old, new *Binary, limit int, opts norm.Option
 			}
 			defer inflight.Release(weight)
 			if p.State == fndiff.StateChanged &&
-				norm.RelocOnly(oldObj.Arch, p.Old.Code(), p.New.Code(),
-					p.Old.Addr, p.New.Addr, oldObj.Lookup, newObj.Lookup, oldObj.DataSym, newObj.DataSym) {
+				norm.RelocOnlyFunc(oldObj, newObj, p.Old, p.New) {
 				// Provably relocation-only: skip disassembly.
 				results[i] = &analysis{pair: p, noise: true}
 				return nil

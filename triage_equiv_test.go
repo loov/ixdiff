@@ -72,8 +72,7 @@ func checkTriageEquivalence(t *testing.T, oldBin, newBin *objfile.Binary) int {
 		if p.State != fndiff.StateChanged {
 			continue
 		}
-		if !norm.RelocOnly(oldBin.Arch, p.Old.Code(), p.New.Code(),
-			p.Old.Addr, p.New.Addr, oldBin.Lookup, newBin.Lookup, oldBin.DataSym, newBin.DataSym) {
+		if !norm.RelocOnlyFunc(oldBin, newBin, p.Old, p.New) {
 			continue
 		}
 		fast++

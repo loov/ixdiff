@@ -20,6 +20,7 @@ type image struct {
 	text  uint64
 	funcs []imageSym
 	data  []imageSym
+	thumb bool // f is a Thumb function (arm only)
 }
 
 type imageSym struct {
@@ -71,7 +72,11 @@ func buildELF(t *testing.T, arch string, code []byte, img image) []byte {
 		syms = append(syms, symEnt{str(&strtab, s.name), s.addr, s.size,
 			uint8(elf.STB_GLOBAL)<<4 | uint8(typ), shndx})
 	}
-	addSym(imageSym{"f", img.text, uint64(len(code))}, elf.STT_FUNC, 1)
+	entry := img.text
+	if img.thumb {
+		entry |= 1 // the Thumb bit of an arm function symbol
+	}
+	addSym(imageSym{"f", entry, uint64(len(code))}, elf.STT_FUNC, 1)
 	for _, s := range img.funcs {
 		addSym(s, elf.STT_FUNC, 1)
 	}
@@ -165,8 +170,7 @@ func relocOnlyAgrees(t *testing.T, arch string, oldCode, newCode []byte, oldImg,
 	ob, of := open(oldCode, oldImg)
 	nb, nf := open(newCode, newImg)
 
-	got := norm.RelocOnly(arch, of.Code(), nf.Code(), of.Addr, nf.Addr,
-		ob.Lookup, nb.Lookup, ob.DataSym, nb.DataSym)
+	got := norm.RelocOnlyFunc(ob, nb, of, nf)
 
 	oldInsts, err := ob.Disassemble(of)
 	if err != nil {

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"strings"
+
+	"github.com/loov/disasm/objfile"
 )
 
 // DataLookup resolves an address to the name, base address, and size
@@ -74,12 +76,32 @@ func RelocOnly(arch string, oldCode, newCode []byte, oldAddr, newAddr uint64,
 	case "loong64":
 		return relocOnlyLoong64(oldCode, newCode, oldAddr, newAddr, oldSym, newSym, oldData, newData)
 	case "arm":
-		return relocOnlyARM(oldCode, newCode, oldAddr, newAddr, oldSym, newSym, oldData, newData)
+		// Raw arm code cannot be split into ARM, Thumb and data the
+		// way objfile.Disassemble splits it; see RelocOnlyFunc.
+		return false
 	default:
 		// No fast path: full analysis decides. Only a missed
 		// speedup, never wrong.
 		return false
 	}
+}
+
+// RelocOnlyFunc is RelocOnly for two functions of loaded binaries,
+// resolving symbols and data through the binaries. On arm it also uses
+// the binaries' ARM, Thumb and data regions, as objfile.Disassemble
+// does, which raw code cannot provide.
+func RelocOnlyFunc(oldBin, newBin *objfile.Binary, oldFn, newFn *objfile.Func) bool {
+	oldCode, newCode := oldFn.Code(), newFn.Code()
+	if oldBin.Arch != "arm" {
+		return RelocOnly(oldBin.Arch, oldCode, newCode, oldFn.Addr, newFn.Addr,
+			oldBin.Lookup, newBin.Lookup, oldBin.DataSym, newBin.DataSym)
+	}
+	if len(oldCode) != len(newCode) {
+		return false
+	}
+	return relocOnlyARM(oldCode, newCode, oldFn.Addr, newFn.Addr,
+		oldBin.Lookup, newBin.Lookup, oldBin.DataSym, newBin.DataSym,
+		oldBin.Regions(oldFn), newBin.Regions(newFn))
 }
 
 // arm64 instruction encodings, per the ARM ARM. Register numbers

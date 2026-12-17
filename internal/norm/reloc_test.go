@@ -190,42 +190,17 @@ func TestRelocOnly_ARM(t *testing.T) {
 
 	// Symbol layout mirrors the arm64 test: callee at 0x11000 (old) and
 	// 0x22000 (new), otherFn at 0x13000/0x24000; functions start at
-	// 0x10000/0x20000.
-	oldSym := func(addr uint64) (string, uint64) {
-		switch {
-		case addr >= 0x11000 && addr < 0x12000:
-			return "callee", 0x11000
-		case addr >= 0x13000 && addr < 0x14000:
-			return "otherFn", 0x13000
-		}
-		return "", 0
+	// 0x10000/0x20000. The tests build real ELF images, since the arm
+	// fast path takes its ARM, Thumb and data regions from objfile.
+	oldImg := image{
+		text:  0x10000,
+		funcs: []imageSym{{"callee", 0x11000, 0x1000}, {"otherFn", 0x13000, 0x1000}},
+		data:  []imageSym{{"globalA", 0x15000, 0x100}, {"globalB", 0x15100, 0x100}},
 	}
-	newSym := func(addr uint64) (string, uint64) {
-		switch {
-		case addr >= 0x22000 && addr < 0x23000:
-			return "callee", 0x22000
-		case addr >= 0x24000 && addr < 0x25000:
-			return "otherFn", 0x24000
-		}
-		return "", 0
-	}
-	oldData := func(addr uint64) (string, uint64, uint64) {
-		switch {
-		case addr >= 0x15000 && addr < 0x15100:
-			return "globalA", 0x15000, 0x100
-		case addr >= 0x15100 && addr < 0x15200:
-			return "globalB", 0x15100, 0x100
-		}
-		return "", 0, 0
-	}
-	newData := func(addr uint64) (string, uint64, uint64) {
-		switch {
-		case addr >= 0x26000 && addr < 0x26100:
-			return "globalA", 0x26000, 0x100
-		case addr >= 0x26100 && addr < 0x26200:
-			return "globalB", 0x26100, 0x100
-		}
-		return "", 0, 0
+	newImg := image{
+		text:  0x20000,
+		funcs: []imageSym{{"callee", 0x22000, 0x1000}, {"otherFn", 0x24000, 0x1000}},
+		data:  []imageSym{{"globalA", 0x26000, 0x100}, {"globalB", 0x26100, 0x100}},
 	}
 
 	tests := []struct {
@@ -327,13 +302,28 @@ func TestRelocOnly_ARM(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := norm.RelocOnly("arm",
-				words(tt.old...), words(tt.new...), 0x10000, 0x20000, oldSym, newSym, oldData, newData)
+			got := relocOnlyAgrees(t, "arm", words(tt.old...), words(tt.new...), oldImg, newImg)
 			if got != tt.want {
-				t.Errorf("RelocOnly = %v, want %v", got, tt.want)
+				t.Errorf("RelocOnlyFunc = %v, want %v", got, tt.want)
 			}
 		})
 	}
+
+	t.Run("raw code without regions", func(t *testing.T) {
+		code := words(movW1, bxLR)
+		if norm.RelocOnly("arm", code, code, 0x10000, 0x20000, nil, nil, nil, nil) {
+			t.Error("RelocOnly on raw arm code = true, want false")
+		}
+	})
+
+	t.Run("thumb function", func(t *testing.T) {
+		code := words(0xBF00BF00, 0x47704770) // NOP; NOP; BX LR; BX LR
+		thumbOld, thumbNew := oldImg, newImg
+		thumbOld.thumb, thumbNew.thumb = true, true
+		if relocOnlyAgrees(t, "arm", code, code, thumbOld, thumbNew) {
+			t.Error("RelocOnlyFunc on Thumb code = true, want false")
+		}
+	})
 }
 
 func TestRelocOnly_RISCV64(t *testing.T) {

@@ -3,6 +3,9 @@ package norm
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
+
+	"github.com/loov/disasm/objfile"
 )
 
 // relocOnlyARM walks both 32-bit ARM bodies word by word. Differing
@@ -21,18 +24,34 @@ import (
 //
 // Anything else fails, leaving the decision to full analysis.
 //
-// The walk assumes ARM-mode code with literal pools inferred from the
-// loads, as objfile.Disassemble decodes a section without mapping
-// symbols or Thumb functions; Go's linker emits neither. An odd
-// address marks Thumb code and fails, but objfile reports function
-// addresses with the Thumb bit cleared and does not export its region
-// map, so Thumb code from cgo or external linking is not detected.
+// regions are the functions' ARM, Thumb and data regions from
+// objfile.Binary.Regions. Both sides must split identically; Thumb code
+// is not handled and fails, and data regions are judged as pool words.
 func relocOnlyARM(oldCode, newCode []byte, oldAddr, newAddr uint64,
-	oldSym, newSym SymLookup, oldData, newData DataLookup) bool {
-	if oldAddr&1 != 0 || newAddr&1 != 0 {
+	oldSym, newSym SymLookup, oldData, newData DataLookup,
+	oldRegions, newRegions []objfile.Region) bool {
+	if !slices.Equal(oldRegions, newRegions) {
 		return false
 	}
-	pool := armPool(oldCode)
+	pool := make([]bool, len(oldCode)/4)
+	covered := 0
+	for _, r := range oldRegions {
+		if r.Off != covered || r.Kind == objfile.RegionThumb {
+			return false
+		}
+		covered += r.Len
+		if r.Kind == objfile.RegionData {
+			if r.Off%4 != 0 || r.Len%4 != 0 {
+				return false
+			}
+			for i := r.Off / 4; i < (r.Off+r.Len)/4; i++ {
+				pool[i] = true
+			}
+		}
+	}
+	if covered != len(oldCode) {
+		return false
+	}
 	n := len(oldCode) &^ 3
 	for i := 0; i < n; i += 4 {
 		ow := binary.LittleEndian.Uint32(oldCode[i:])
@@ -101,62 +120,4 @@ func armBranch(word uint32) bool {
 // reads eight bytes ahead of the instruction.
 func armBranchTarget(word uint32, funcAddr, off uint64) uint64 {
 	return funcAddr + off + 8 + uint64(signExt(word&0xFFFFFF, 24)*4)
-}
-
-// armPool marks the literal-pool words of ARM-mode code, indexed by
-// word: the words read by pc-relative LDR and VLDR loads. It follows
-// objfile's inference so both paths split code and data alike: a load
-// never marks itself, and among words that load each other, the
-// earlier one is kept as code.
-func armPool(code []byte) []bool {
-	type load struct{ source, target int }
-	var loads []load
-	n := len(code) / 4
-	targets := make([]bool, n)
-	for i := range n {
-		word := binary.LittleEndian.Uint32(code[4*i:])
-		if word>>28 == 0xF { // unconditional space: PLD etc., not a load
-			continue
-		}
-		var off, size int
-		switch {
-		case word&0x0F7F0000 == 0x051F0000: // LDR Rt, [PC, ±imm12]
-			off, size = int(word&0xFFF), 4
-		case word&0x0F3F0E00 == 0x0D1F0A00: // VLDR Fd, [PC, ±imm8*4]
-			off, size = int(word&0xFF)*4, 4
-			if word&0x100 != 0 { // double precision
-				size = 8
-			}
-		default:
-			continue
-		}
-		if word&0x00800000 == 0 { // U bit clear: subtract the offset
-			off = -off
-		}
-		target := 4*i + 8 + off
-		for j := 0; j < size; j += 4 {
-			// Unaligned targets fall outside the walk's word grid;
-			// objfile ignores them too, as its pool is keyed by the
-			// offsets it decodes at.
-			if p := target + j; p != 4*i && 0 <= p && p+4 <= 4*n && p%4 == 0 {
-				loads = append(loads, load{i, p / 4})
-				targets[p/4] = true
-			}
-		}
-	}
-	// Prefer loads whose sources are unambiguous. For mutually
-	// referring words, prefer code at the beginning of the function.
-	pool := make([]bool, n)
-	for _, l := range loads {
-		if !targets[l.source] {
-			pool[l.target] = true
-		}
-	}
-	for _, l := range loads {
-		if !pool[l.source] && targets[l.target] {
-			targets[l.source] = false // committed to code
-			pool[l.target] = true
-		}
-	}
-	return pool
 }
