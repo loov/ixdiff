@@ -566,3 +566,29 @@ func TestNormalize_PairTrackingClearedOnWrite(t *testing.T) {
 		t.Errorf("after MOVDU: got %q, want MOVD 16(R5), R7", got[2])
 	}
 }
+
+// TestNormalize_SelfReference checks which references to the function's
+// own symbol become labels: jumps and references into the body do,
+// while a recursive call or an address load of the entry stay named.
+func TestNormalize_SelfReference(t *testing.T) {
+	insts := []norm.Inst{
+		{Addr: 0x1000, Len: 5, Op: "CALL", Text: "CALL main.f(SB)", Call: true},
+		{Addr: 0x1005, Len: 7, Op: "LEA", Text: "LEAQ main.f(SB), AX"},
+		{Addr: 0x100c, Len: 5, Op: "JMP", Text: "JMP main.f+17(SB)"},
+		{Addr: 0x1011, Len: 5, Op: "JMP", Text: "JMP main.f+3(SB)"}, // mid-instruction
+		{Addr: 0x1016, Len: 5, Op: "JMP", Text: "JMP main.f+99999999999999999999(SB)"},
+		{Addr: 0x101b, Len: 5, Op: "JMP", Text: "JMP main.f(SB)"},
+	}
+	want := []string{
+		"CALL main.f(SB)",
+		"LEAQ main.f(SB), AX",
+		"JMP L2",
+		"JMP main.f+3(SB)",
+		"JMP main.f+99999999999999999999(SB)",
+		"JMP L1",
+	}
+	got := norm.Normalize("main.f", insts, norm.Options{})
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Normalize mismatch (-want +got):\n%s", diff)
+	}
+}

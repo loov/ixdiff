@@ -191,6 +191,14 @@ func isCall(in Inst, op string) bool {
 	return in.Call || base == "CALL" || base == "BL" || base == "BLX"
 }
 
+// isJump reports whether the rendered mnemonic op is a jump or
+// conditional branch on any supported architecture: x86 and riscv64
+// J*, the B* families, and arm64 CBZ/TBZ and their negations.
+func isJump(op string) bool {
+	return strings.HasPrefix(op, "J") || strings.HasPrefix(op, "B") ||
+		strings.HasPrefix(op, "CB") || strings.HasPrefix(op, "TB")
+}
+
 // Render substitutes each line's label slot using labelOf, which maps
 // a target instruction index to its label text.
 func Render(lines []Line, labelOf func(int) string) []string {
@@ -453,15 +461,24 @@ func (n *norm) arg(in Inst, arg string, adrp map[string]uint64) string {
 		return "<data>(IP)"
 
 	default:
-		// A reference to the function itself is a branch;
-		// resolved targets render as name+decimal(SB).
+		// A jump to the function itself, or a reference into its
+		// body, is a branch; resolved targets render as
+		// name+decimal(SB). A recursive call or an address load of
+		// the entry keeps the name.
 		m := symRef.FindStringSubmatch(arg)
 		if m == nil || m[1] != n.name {
 			return arg
 		}
 		var off uint64
 		if m[2] != "" {
-			off, _ = strconv.ParseUint(m[2][1:], 10, 64)
+			var err error
+			if off, err = strconv.ParseUint(m[2][1:], 10, 64); err != nil {
+				return arg
+			}
+		}
+		op, _, _ := strings.Cut(in.Text, " ")
+		if isCall(in, op) || off == 0 && !isJump(op) {
+			return arg
 		}
 		if idx, ok := n.indexAt[n.start+off]; ok {
 			return n.mark(idx)
