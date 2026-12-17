@@ -346,10 +346,33 @@ func TestDiff_RelocationOnlyPairsHaveNoSizeChange(t *testing.T) {
 }
 
 func TestCompare_ArchitectureMismatchErrors(t *testing.T) {
-	old := open(t, base)
-	new := open(t, testbin.Config{GOOS: "linux", GOARCH: "arm64"})
-	if _, err := ixdiff.Compare(old, new, nil); err == nil {
-		t.Error("expected error comparing amd64 to arm64")
+	oldBin := open(t, base)
+	newBin := open(t, testbin.Config{GOOS: "linux", GOARCH: "arm64"})
+	_, err := ixdiff.Compare(oldBin, newBin, nil)
+	if err == nil || !strings.Contains(err.Error(), "old is amd64, new is arm64") {
+		t.Errorf("Compare(amd64, arm64) error = %v, want it to name both sides", err)
+	}
+}
+
+func TestCompare_ArchiveAgainstLinkedBinaryErrors(t *testing.T) {
+	archive, err := ixdiff.Open(buildArchive(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = archive.Close() })
+	linked := open(t, testbin.Config{GOOS: "linux", GOARCH: archive.Arch()})
+
+	for _, tt := range []struct {
+		name     string
+		old, new *ixdiff.Binary
+	}{
+		{"archive vs linked", archive, linked},
+		{"linked vs archive", linked, archive},
+	} {
+		_, err := ixdiff.Compare(tt.old, tt.new, nil)
+		if err == nil || !strings.Contains(err.Error(), "archive") {
+			t.Errorf("%s: Compare error = %v, want a layout mismatch error", tt.name, err)
+		}
 	}
 }
 

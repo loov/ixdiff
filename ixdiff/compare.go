@@ -127,19 +127,24 @@ type Diff struct {
 // similarity, byte differences that are pure relocation noise are
 // classified RelocationOnly, and changed pairs get a normalized
 // instruction-level edit script. It errors when the binaries target
-// different architectures or code fails to decode. A nil opts selects
+// different architectures, when only one of them is a Go compile
+// archive (which has no memory layout, so its call targets do not
+// resolve like the linked binary's), or when code fails to decode. A nil opts selects
 // the defaults.
 func Compare(old, new *Binary, opts *Options) (*Diff, error) {
 	if opts == nil {
 		opts = &Options{}
 	}
 	if old.obj.Arch != new.obj.Arch {
-		return nil, fmt.Errorf("architecture mismatch: %v vs %v", old.obj.Arch, new.obj.Arch)
+		return nil, fmt.Errorf("architecture mismatch: old is %s, new is %s", old.obj.Arch, new.obj.Arch)
 	}
-	norm := norm.Options{MaskSP: opts.MaskSP, Arch: old.obj.Arch}
+	if old.obj.NoLayout != new.obj.NoLayout {
+		return nil, fmt.Errorf("layout mismatch: old is %s, new is %s", layoutKind(old), layoutKind(new))
+	}
+	nopts := norm.Options{MaskSP: opts.MaskSP, Arch: old.obj.Arch}
 
 	fpairs := fndiff.Compare(old.obj, new.obj)
-	fpairs = fndiff.MatchRenames(fpairs, bodySimilar(old, new, norm))
+	fpairs = fndiff.MatchRenames(fpairs, bodySimilar(old, new, nopts))
 
 	var nonIdentical []*fndiff.Pair
 	for _, p := range fpairs {
@@ -147,16 +152,16 @@ func Compare(old, new *Binary, opts *Options) (*Diff, error) {
 			nonIdentical = append(nonIdentical, p)
 		}
 	}
-	analyzed, err := analyze(nonIdentical, old, new, runtime.NumCPU(), norm)
+	analyzed, err := analyze(nonIdentical, old, new, runtime.NumCPU(), nopts)
 	if err != nil {
 		return nil, err
 	}
-	byName := make(map[string]*analysis, len(analyzed))
+	byPair := make(map[*fndiff.Pair]*analysis, len(analyzed))
 	for _, a := range analyzed {
-		byName[a.pair.Name] = a
+		byPair[a.pair] = a
 	}
 
-	d := &Diff{old: old, new: new, norm: norm, lines: map[string][]Line{}}
+	d := &Diff{old: old, new: new, norm: nopts, lines: map[string][]Line{}}
 	for _, fp := range fpairs {
 		p := Pair{
 			Name:        fp.Name,
@@ -182,8 +187,10 @@ func Compare(old, new *Binary, opts *Options) (*Diff, error) {
 			p.State = Added
 		case fndiff.StateRemoved:
 			p.State = Removed
+		default:
+			panic(fmt.Sprintf("ixdiff: unexpected fndiff state %v for %s", fp.State, fp.Name))
 		}
-		if a := byName[fp.Name]; a != nil {
+		if a := byPair[fp]; a != nil {
 			if a.noise {
 				p.State = RelocationOnly
 			} else {
@@ -199,6 +206,14 @@ func Compare(old, new *Binary, opts *Options) (*Diff, error) {
 		d.pairs = append(d.pairs, p)
 	}
 	return d, nil
+}
+
+// layoutKind describes whether b has a memory layout, for errors.
+func layoutKind(b *Binary) string {
+	if b.obj.NoLayout {
+		return "a Go compile archive"
+	}
+	return "a linked binary"
 }
 
 // Pairs returns every compared pair — identical, relocation-only,
