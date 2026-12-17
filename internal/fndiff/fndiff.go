@@ -64,15 +64,30 @@ func (p *Pair) SizeDelta() int64 {
 }
 
 // Compare pairs the functions of two binaries by name and triages each
-// pair. Function bodies are compared bytewise; equal bodies are marked
-// identical without any disassembly. The result is sorted by name.
+// pair. The result is sorted by name.
+//
+// Function bodies are compared bytewise; equal bodies are marked
+// identical without any disassembly. Identical bytes can still reach
+// different targets when the layout changes: a relative call whose
+// caller and callee moved by the same delta while another function
+// took the callee's place, or an absolute address on a non-PIE
+// target. Such changes are not reported.
+//
+// Names repeat for ABI wrappers; like [objfile.Binary.Func], only the
+// lowest-addressed function of a name is compared, so changes in the
+// others are not reported.
+//
+// Pairing is by exact name only. When closures are renumbered, old
+// F.func2 is paired with new F.func2 even if they are different
+// closures; see [MatchRenames].
 func Compare(old, new *objfile.Binary) []*Pair {
 	pairs := make([]*Pair, 0, len(new.Funcs))
 	seen := make(map[string]bool, len(new.Funcs))
 	for i := range new.Funcs {
 		nfn := &new.Funcs[i]
 		name := nfn.Name
-		// Names repeat for ABI wrappers; keep the first like Func does.
+		// Names repeat for ABI wrappers; keep the lowest-addressed like
+		// Func does. Funcs is sorted by address.
 		if seen[name] {
 			continue
 		}
@@ -92,7 +107,8 @@ func Compare(old, new *objfile.Binary) []*Pair {
 	}
 	for i := range old.Funcs {
 		ofn := &old.Funcs[i]
-		if new.Func(ofn.Name) == nil && !seen[ofn.Name] {
+		// seen holds every name in new, so unseen names are removed.
+		if !seen[ofn.Name] {
 			seen[ofn.Name] = true
 			pairs = append(pairs, &Pair{Name: ofn.Name, State: StateRemoved, Old: ofn})
 		}

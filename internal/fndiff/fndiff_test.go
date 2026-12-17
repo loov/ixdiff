@@ -14,6 +14,7 @@ func open(t *testing.T, cfg testbin.Config) *objfile.Binary {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
+	t.Cleanup(func() { _ = bin.Close() })
 	return bin
 }
 
@@ -21,9 +22,12 @@ func TestCompare_ClassifiesPairs(t *testing.T) {
 	plain := open(t, testbin.Config{GOOS: "linux", GOARCH: "amd64"})
 	padded := open(t, testbin.Config{GOOS: "linux", GOARCH: "amd64", Tags: "pad"})
 
+	pairs := fndiff.Compare(plain, padded)
 	byName := map[string]*fndiff.Pair{}
-	for _, p := range fndiff.Compare(plain, padded) {
+	states := map[fndiff.State]int{}
+	for _, p := range pairs {
 		byName[p.Name] = p
+		states[p.State]++
 	}
 
 	pad := byName["main.aaaPad"]
@@ -35,21 +39,18 @@ func TestCompare_ClassifiesPairs(t *testing.T) {
 	}
 
 	// The reverse comparison must see the same function as removed.
+	var rev *fndiff.Pair
 	for _, p := range fndiff.Compare(padded, plain) {
 		if p.Name == "main.aaaPad" {
-			if p.State != fndiff.StateRemoved {
-				t.Errorf("reverse main.aaaPad state = %v, want removed", p.State)
-			}
-			if p.SizeDelta() != -int64(p.Old.Size) {
-				t.Errorf("removed SizeDelta = %d, want %d", p.SizeDelta(), -int64(p.Old.Size))
-			}
+			rev = p
 		}
 	}
-
-	states := map[fndiff.State]int{}
-	for _, p := range fndiff.Compare(plain, padded) {
-		states[p.State]++
+	if rev == nil || rev.State != fndiff.StateRemoved {
+		t.Errorf("reverse main.aaaPad = %v, want removed", rev)
+	} else if rev.SizeDelta() != -int64(rev.Old.Size) {
+		t.Errorf("removed SizeDelta = %d, want %d", rev.SizeDelta(), -int64(rev.Old.Size))
 	}
+
 	if states[fndiff.StateIdentical] == 0 {
 		t.Error("no identical functions between near-identical builds")
 	}
