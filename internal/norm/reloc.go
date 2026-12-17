@@ -64,9 +64,9 @@ func RelocOnly(arch string, oldCode, newCode []byte, oldAddr, newAddr uint64,
 	case "arm64":
 		return relocOnlyARM64(oldCode, newCode, oldAddr, newAddr, oldSym, newSym, oldData, newData)
 	case "amd64":
-		return relocOnlyX86(oldCode, newCode, oldAddr, newAddr, oldSym, newSym, oldData, newData, 64)
+		return relocOnlyX86(oldCode, newCode, oldAddr, newAddr, oldSym, newSym, 64)
 	case "386":
-		return relocOnlyX86(oldCode, newCode, oldAddr, newAddr, oldSym, newSym, oldData, newData, 32)
+		return relocOnlyX86(oldCode, newCode, oldAddr, newAddr, oldSym, newSym, 32)
 	case "riscv64":
 		return relocOnlyRISCV64(oldCode, newCode, oldAddr, newAddr, oldSym, newSym, oldData, newData)
 	case "loong64":

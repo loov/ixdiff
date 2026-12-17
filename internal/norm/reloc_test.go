@@ -797,6 +797,17 @@ func TestRelocOnly_AMD64(t *testing.T) {
 		return "", 0, 0
 	}
 
+	// The production symbol lookup (objfile.Binary.Lookup) resolves
+	// data symbols as well as text.
+	withData := func(sym norm.SymLookup, data norm.DataLookup) norm.SymLookup {
+		return func(addr uint64) (string, uint64) {
+			if name, base, _ := data(addr); name != "" {
+				return name, base
+			}
+			return sym(addr)
+		}
+	}
+
 	// call rel32 encodes CALL with a little-endian displacement from
 	// the end of the 5-byte instruction.
 	call := func(rel int32) []byte {
@@ -918,7 +929,7 @@ func TestRelocOnly_AMD64(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := norm.RelocOnly("amd64", tt.old, tt.new,
-				0x10000, 0x20000, oldSym, newSym, oldData, newData)
+				0x10000, 0x20000, withData(oldSym, oldData), withData(newSym, newData), oldData, newData)
 			if got != tt.want {
 				t.Errorf("RelocOnly = %v, want %v", got, tt.want)
 			}

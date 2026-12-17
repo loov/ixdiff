@@ -187,6 +187,7 @@ func relocOnlyAgrees(t *testing.T, arch string, oldCode, newCode []byte, oldImg,
 // path result, so the accepting cases also keep the fast path useful.
 func TestRelocOnly_AgreesWithFullPath(t *testing.T) {
 	le32 := func(ws ...uint32) []byte { return words(ws...) }
+	cat := func(bs ...[]byte) []byte { return bytes.Join(bs, nil) }
 	sym := func(name string, addr, size uint64) []imageSym { return []imageSym{{name, addr, size}} }
 
 	// Data at the page one function-relative 0x10000 ahead of f, named
@@ -301,6 +302,39 @@ func TestRelocOnly_AgreesWithFullPath(t *testing.T) {
 		add("loong64 page register overwritten", "loong64", code, code, same, sameNew, true)
 		code = le32(loongPCALA, loongADDI, loongLDx15, loongRet)
 		add("loong64 page register advanced by addi", "loong64", code, code, same, sameNew, true)
+	}
+
+	// 386: absolute operands render as symbols, so equal bytes can
+	// name different globals.
+	{
+		o := image{text: 0x10000, data: sym("pkg.a", 0x8100000, 64)}
+		n := image{text: 0x20000, data: sym("pkg.b", 0x8100000, 64)}
+		same := image{text: 0x20000, data: sym("pkg.a", 0x8100000, 64)}
+		for _, c := range []struct {
+			name string
+			code []byte
+		}{
+			{"mov from absolute address", []byte{0x8b, 0x05, 0x00, 0x00, 0x10, 0x08, 0xc3}},
+			{"mov from absolute address, short form", []byte{0xa1, 0x00, 0x00, 0x10, 0x08, 0xc3}},
+			{"mov absolute address immediate", []byte{0xb8, 0x00, 0x00, 0x10, 0x08, 0xc3}},
+			{"push absolute address immediate", []byte{0x68, 0x00, 0x00, 0x10, 0x08, 0xc3}},
+		} {
+			add("386 "+c.name+" naming a different global", "386", c.code, c.code, o, n, false)
+			add("386 "+c.name+" naming the same global", "386", c.code, c.code, o, same, true)
+		}
+	}
+
+	// amd64: RIP-relative operands resolve through the symbol lookup.
+	{
+		rip := func(disp uint32) []byte { // MOVQ disp(IP), AX
+			return cat([]byte{0x48, 0x8b, 0x05}, binary.LittleEndian.AppendUint32(nil, disp), []byte{0xc3})
+		}
+		add("amd64 rip-relative load from the same global", "amd64", rip(0x5039), rip(0x6039),
+			image{text: 0x10000, data: sym("pkg.a", 0x15000, 0x100)},
+			image{text: 0x20000, data: sym("pkg.a", 0x26000, 0x100)}, true)
+		add("amd64 rip-relative load from a different global", "amd64", rip(0x5039), rip(0x6039),
+			image{text: 0x10000, data: sym("pkg.a", 0x15000, 0x100)},
+			image{text: 0x20000, data: sym("pkg.b", 0x26000, 0x100)}, false)
 	}
 
 	for _, tt := range tests {

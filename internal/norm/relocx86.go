@@ -13,16 +13,19 @@ import (
 //     displacements still resolve, since equal bytes at different
 //     addresses can reach different symbols)
 //   - a RIP-relative memory displacement whose targets resolve to the
-//     same text symbol at the same offset, or, when neither side is a
-//     text symbol, render identically under the data-reference rules
-//     (amd64 only; 386 has no IP-relative addressing, so its absolute
-//     data references fail here and fall back to full analysis)
+//     same symbol at the same offset, or to no symbol on either side
+//     (amd64 only; 386 has no IP-relative addressing, so its moved
+//     absolute data references fail here and fall back to full
+//     analysis)
 //
-// Differing immediates, registers, or opcodes fail, as does anything
-// that does not decode; full analysis then decides. mode is the x86asm
-// decode mode: 64 for amd64, 32 for 386.
+// The sym lookups resolve text and data symbols alike, as for the
+// x86asm renderer, so equal absolute operands it renders as symbols
+// must also name the same symbol on both sides. Differing immediates,
+// registers, or opcodes fail, as does anything that does not decode;
+// full analysis then decides. mode is the x86asm decode mode: 64 for
+// amd64, 32 for 386.
 func relocOnlyX86(oldCode, newCode []byte, oldAddr, newAddr uint64,
-	oldSym, newSym SymLookup, oldData, newData DataLookup, mode int) bool {
+	oldSym, newSym SymLookup, mode int) bool {
 	off := 0
 	for off < len(oldCode) {
 		oi, oerr := decodeX86(oldCode[off:], mode)
@@ -85,25 +88,32 @@ func relocOnlyX86(oldCode, newCode []byte, oldAddr, newAddr uint64,
 					end := uint64(off + oi.Len)
 					oldTarget := oldAddr + end + uint64(oarg.Disp)
 					newTarget := newAddr + end + uint64(narg.Disp)
-					// The compiler also emits RIP-relative references
-					// to functions (defer wrappers, func values); those
-					// never resolve as data, so a text symbol on either
-					// side must match name and offset on both.
-					oldName, oldBase := oldSym(oldTarget)
-					newName, newBase := newSym(newTarget)
-					if oldName != "" || newName != "" {
-						if oldName != newName ||
-							oldTarget-oldBase != newTarget-newBase {
-							return false
-						}
-						continue
-					}
-					if !sameData(oldTarget, newTarget, oldData, newData) {
+					// The renderer prints the symbol the lookup finds,
+					// text or data, by name and offset. When neither
+					// side resolves, DataSym (a subset of the lookup)
+					// cannot either, and both sides render alike.
+					if !sameSym(oldTarget, newTarget, oldSym, newSym) {
 						return false
 					}
 					continue
 				}
 				if oarg != narg {
+					return false
+				}
+				// x86asm renders an absolute displacement as the
+				// symbol it lies in, which can differ per side.
+				if oarg.Base == 0 && !sameSym(uint64(oarg.Disp), uint64(oarg.Disp), oldSym, newSym) {
+					return false
+				}
+
+			case x86asm.Imm:
+				if oa != na {
+					return false
+				}
+				// x86asm renders a 32-bit MOV or PUSH immediate as the
+				// symbol it lies in, which can differ per side.
+				if (oi.Op == x86asm.MOV || oi.Op == x86asm.PUSH) && oi.DataSize == 32 &&
+					!sameSym(uint64(oarg), uint64(oarg), oldSym, newSym) {
 					return false
 				}
 
@@ -116,6 +126,14 @@ func relocOnlyX86(oldCode, newCode []byte, oldAddr, newAddr uint64,
 		off += oi.Len
 	}
 	return true
+}
+
+// sameSym reports whether two addresses lie in symbols of the same
+// name at the same offset, or in no symbol on either side.
+func sameSym(oldAddr, newAddr uint64, oldSym, newSym SymLookup) bool {
+	oldName, oldBase := oldSym(oldAddr)
+	newName, newBase := newSym(newAddr)
+	return oldName == newName && (oldName == "" || oldAddr-oldBase == newAddr-newBase)
 }
 
 // decodeX86 decodes one instruction, correcting the length of
