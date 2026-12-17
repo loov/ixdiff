@@ -47,6 +47,10 @@ func TestOpCount_DeltaAndAdd(t *testing.T) {
 		t.Errorf("Delta mismatch (-want +got):\n%s", diff)
 	}
 
+	if got := (OpCount{"MOV": 0, "RET": 1}).Delta(OpCount{"RET": 1}); len(got) != 0 {
+		t.Errorf("Delta with a zero-valued old entry = %v, want empty", got)
+	}
+
 	total := OpCount{}
 	total.Add(old.Delta(new))
 	total.Add(OpCount{"CALL": 5})

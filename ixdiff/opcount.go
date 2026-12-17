@@ -14,23 +14,24 @@ func countOps(ops []string) OpCount {
 	return counts
 }
 
-// Delta returns new minus old per mnemonic, omitting zero entries.
-func (old OpCount) Delta(new OpCount) OpCount {
+// Delta returns to minus c per mnemonic, omitting zero entries.
+func (c OpCount) Delta(to OpCount) OpCount {
 	delta := OpCount{}
-	for op, n := range new {
-		if d := n - old[op]; d != 0 {
+	for op, n := range to {
+		if d := n - c[op]; d != 0 {
 			delta[op] = d
 		}
 	}
-	for op, n := range old {
-		if _, ok := new[op]; !ok {
+	for op, n := range c {
+		if _, ok := to[op]; !ok && n != 0 {
 			delta[op] = -n
 		}
 	}
 	return delta
 }
 
-// Add accumulates other into the receiver.
+// Add accumulates other into the receiver, which must be non-nil:
+// start a sum from OpCount{}, not from a nil OpCount.
 func (c OpCount) Add(other OpCount) {
 	for op, n := range other {
 		c[op] += n
