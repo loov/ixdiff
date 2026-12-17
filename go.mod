@@ -4,7 +4,7 @@ go 1.26.4
 
 require (
 	github.com/google/go-cmp v0.7.0
-	github.com/loov/disasm v0.1.5
+	github.com/loov/disasm v0.1.7
 	github.com/zeebo/clingy v0.0.0-20260908180858-32a9e61e718e
 	golang.org/x/arch v0.32.0
 	golang.org/x/sync v0.23.0
