@@ -220,18 +220,28 @@ func TestTruncate_CutsOnRuneBoundaries(t *testing.T) {
 		s    string
 		n    int
 		want string
+		cut  bool
 	}{
 		{name: "fits", s: "main.f", n: 6, want: "main.f"},
-		{name: "ascii", s: "main.function", n: 8, want: "main...."},
+		{name: "fits ending in dots", s: "main.f...", n: 9, want: "main.f..."},
+		{name: "ascii", s: "main.function", n: 8, want: "main....", cut: true},
 		{name: "multibyte fits by runes", s: "main.café", n: 9, want: "main.café"},
-		{name: "multibyte cut", s: "pkg.ééééé", n: 8, want: "pkg.é..."},
+		{name: "multibyte cut", s: "pkg.ééééé", n: 8, want: "pkg.é...", cut: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := truncate(tt.s, tt.n); got != tt.want {
-				t.Errorf("truncate(%q, %d) = %q, want %q", tt.s, tt.n, got, tt.want)
+			if got, cut := truncate(tt.s, tt.n); got != tt.want || cut != tt.cut {
+				t.Errorf("truncate(%q, %d) = %q, %v, want %q, %v", tt.s, tt.n, got, cut, tt.want, tt.cut)
 			}
 		})
+	}
+}
+
+func TestWriteHunksSide_EmphasizesUncutTextEndingInDots(t *testing.T) {
+	var out strings.Builder
+	writeHunksSide(&out, mkLines([]string{"MOVQ a, b..."}, []string{"MOVQ a, c..."}), ansi)
+	if !strings.Contains(out.String(), ansi.emph+"b..."+ansi.unemph) {
+		t.Errorf("changed operand not emphasized:\n%q", out.String())
 	}
 }
 

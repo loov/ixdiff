@@ -207,30 +207,32 @@ func hunks(lines []ixdiff.Line) [][]ixdiff.Line {
 // writeFuncDiff prints a unified-style diff of one function, grouped
 // into hunks with an address column.
 func writeFuncDiff(w io.Writer, p ixdiff.Pair, lines []ixdiff.Line, pal palette) {
+	if writeDiffPreamble(w, p) {
+		writeHunks(w, lines, pal)
+	}
+}
+
+// writeDiffPreamble prints the diff header and, for a relocation-only
+// pair, the note that stands in for its hunks. It reports whether
+// hunks follow.
+func writeDiffPreamble(w io.Writer, p ixdiff.Pair) bool {
 	writeDiffHeader(w, p)
 	if p.State == ixdiff.RelocationOnly {
-		fmt.Fprintf(w, "bytes differ only by relocation; normalized assembly is identical\n")
-		return
+		fmt.Fprintln(w, "bytes differ only by relocation; normalized assembly is identical")
+		return false
 	}
-	writeHunks(w, lines, pal)
+	return true
 }
 
 // writeHunks renders the hunked, aligned, emphasized edit script.
 func writeHunks(w io.Writer, lines []ixdiff.Line, pal palette) {
 	for _, hunk := range hunks(lines) {
 		fmt.Fprintln(w, pal.paint(pal.hunk, fmt.Sprintf("@@ %s @@", hunkRange(hunk))))
-		texts := make([]string, len(hunk))
-		for i, l := range hunk {
-			texts[i] = l.Text
-		}
-		aligned := alignOps(texts)
-		emphasized := emphasize(hunk, aligned, pal)
-		for i, text := range aligned {
-			if e, ok := emphasized[&hunk[i]]; ok {
-				text = e
-			}
-			line := fmt.Sprintf("%c%x: %s", hunk[i].Op.Marker(), lineAddr(hunk[i]), text)
-			switch hunk[i].Op {
+		texts := hunkTexts(hunk, pal)
+		for i := range hunk {
+			l := &hunk[i]
+			line := fmt.Sprintf("%c%x: %s", l.Op.Marker(), lineAddr(*l), texts[l].shown)
+			switch l.Op {
 			case ixdiff.Delete:
 				line = pal.paint(pal.del, line)
 			case ixdiff.Insert:
@@ -241,26 +243,36 @@ func writeHunks(w io.Writer, lines []ixdiff.Line, pal palette) {
 	}
 }
 
-// emphasize pairs each run of deletions with the following run of
-// insertions and, when the paired lines share their shape, returns
-// replacement texts with only the differing operands emphasized.
-func emphasize(hunk []ixdiff.Line, aligned []string, pal palette) map[*ixdiff.Line]string {
+// hunkText is the rendering of one hunk line: plain is the
+// mnemonic-aligned text, and shown adds the operand emphasis.
+type hunkText struct {
+	plain, shown string
+}
+
+// hunkTexts aligns the mnemonics of a hunk and, when the palette
+// emphasizes, pairs each run of deletions with the following run of
+// insertions so that replaced lines sharing their shape show only the
+// differing operands emphasized.
+func hunkTexts(hunk []ixdiff.Line, pal palette) map[*ixdiff.Line]hunkText {
+	texts := make([]string, len(hunk))
+	for i, l := range hunk {
+		texts[i] = l.Text
+	}
+	out := make(map[*ixdiff.Line]hunkText, len(hunk))
+	for i, text := range alignOps(texts) {
+		out[&hunk[i]] = hunkText{plain: text, shown: text}
+	}
 	if pal.emph == "" {
-		return nil
+		return out
 	}
-	alignedOf := make(map[*ixdiff.Line]string, len(hunk))
-	for i := range hunk {
-		alignedOf[&hunk[i]] = aligned[i]
-	}
-	out := map[*ixdiff.Line]string{}
 	for _, row := range sideRows(hunk) {
 		if row.old == nil || row.new == nil || row.old == row.new {
 			continue
 		}
-		oldText, newText, ok := pal.emphasizeDiff(alignedOf[row.old], alignedOf[row.new])
-		if ok {
-			out[row.old] = oldText
-			out[row.new] = newText
+		o, n := out[row.old], out[row.new]
+		if oldText, newText, ok := pal.emphasizeDiff(o.plain, n.plain); ok {
+			o.shown, n.shown = oldText, newText
+			out[row.old], out[row.new] = o, n
 		}
 	}
 	return out
@@ -369,12 +381,9 @@ const sideColumnWidth = 60
 // space for unchanged rows, < for deletions, > for insertions, and |
 // for replacements.
 func writeFuncDiffSide(w io.Writer, p ixdiff.Pair, lines []ixdiff.Line, pal palette) {
-	writeDiffHeader(w, p)
-	if p.State == ixdiff.RelocationOnly {
-		fmt.Fprintf(w, "bytes differ only by relocation; normalized assembly is identical\n")
-		return
+	if writeDiffPreamble(w, p) {
+		writeHunksSide(w, lines, pal)
 	}
-	writeHunksSide(w, lines, pal)
 }
 
 // writeHunksSide renders the hunked edit script as two columns.
@@ -382,38 +391,27 @@ func writeHunksSide(w io.Writer, lines []ixdiff.Line, pal palette) {
 	for _, hunk := range hunks(lines) {
 		fmt.Fprintln(w, pal.paint(pal.hunk, fmt.Sprintf("@@ %s @@", hunkRange(hunk))))
 
-		texts := make([]string, len(hunk))
-		for i, l := range hunk {
-			texts[i] = l.Text
-		}
-		aligned := alignOps(texts)
-		alignedOf := make(map[*ixdiff.Line]string, len(hunk))
-		for i := range hunk {
-			alignedOf[&hunk[i]] = aligned[i]
-		}
-		emphasized := emphasize(hunk, aligned, pal)
-		// plain renders one side of a row with that side's address,
-		// without escape codes; all width math uses it. show adds the
-		// operand emphasis unless the cell was truncated.
-		plain := func(l *ixdiff.Line, addr uint64) string {
+		texts := hunkTexts(hunk, pal)
+		// cell renders one side of a row with that side's address:
+		// plain without escape codes, for all width math, and shown
+		// with the operand emphasis unless the cell was truncated.
+		cell := func(l *ixdiff.Line, addr uint64) (plain, shown string) {
 			if l == nil {
-				return ""
+				return "", ""
 			}
-			return truncate(fmt.Sprintf("%x: %s", addr, alignedOf[l]), sideColumnWidth)
-		}
-		show := func(l *ixdiff.Line, addr uint64) string {
-			s := plain(l, addr)
-			if e, ok := emphasized[l]; ok && !strings.HasSuffix(s, "...") {
-				return fmt.Sprintf("%x: %s", addr, e)
+			plain, cut := truncate(fmt.Sprintf("%x: %s", addr, texts[l].plain), sideColumnWidth)
+			if cut {
+				return plain, plain
 			}
-			return s
+			return plain, fmt.Sprintf("%x: %s", addr, texts[l].shown)
 		}
 
 		rows := sideRows(hunk)
 		width := 0
 		for _, row := range rows {
 			if row.old != nil {
-				width = max(width, utf8.RuneCountInString(plain(row.old, row.old.OldAddr)))
+				plain, _ := cell(row.old, row.old.OldAddr)
+				width = max(width, utf8.RuneCountInString(plain))
 			}
 		}
 		for _, row := range rows {
@@ -421,11 +419,12 @@ func writeHunksSide(w io.Writer, lines []ixdiff.Line, pal palette) {
 			pad := width
 			marker := ' '
 			if row.old != nil {
-				left = show(row.old, row.old.OldAddr)
-				pad = width - utf8.RuneCountInString(plain(row.old, row.old.OldAddr))
+				var plain string
+				plain, left = cell(row.old, row.old.OldAddr)
+				pad = width - utf8.RuneCountInString(plain)
 			}
 			if row.new != nil {
-				right = show(row.new, row.new.NewAddr)
+				_, right = cell(row.new, row.new.NewAddr)
 			}
 			switch {
 			case row.old != nil && row.old.Op == ixdiff.Delete && row.new != nil:
@@ -449,19 +448,20 @@ func writeHunksSide(w io.Writer, lines []ixdiff.Line, pal palette) {
 	}
 }
 
-// truncate cuts s to at most n runes, marking a cut with "...". It
-// counts runes rather than bytes so a symbol name with non-ASCII
-// characters is neither split mid-character nor misaligned.
-func truncate(s string, n int) string {
+// truncate cuts s to at most n runes, marking a cut with "...", and
+// reports whether it cut. It counts runes rather than bytes so a
+// symbol name with non-ASCII characters is neither split
+// mid-character nor misaligned.
+func truncate(s string, n int) (string, bool) {
 	if utf8.RuneCountInString(s) <= n {
-		return s
+		return s, false
 	}
 	i := 0
 	for range n - 3 {
 		_, size := utf8.DecodeRuneInString(s[i:])
 		i += size
 	}
-	return s[:i] + "..."
+	return s[:i] + "...", true
 }
 
 // abs returns the absolute value of v.
