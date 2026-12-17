@@ -308,16 +308,21 @@ const analyzeBudget = 512 << 10
 
 // analyze disassembles every non-identical pair, limited to limit-way
 // concurrency and analyzeBudget bytes in flight. Changed pairs are
-// additionally diffed; added and removed functions contribute only
-// their instruction counts. The result keeps the input order.
+// diffed and, unless they turn out to be relocation noise, get
+// instruction, opcode, spill, and slot deltas; added and removed
+// functions get the same deltas against an empty side. The first error
+// stops the remaining work. The result keeps the input order.
 func analyze(pairs []*fndiff.Pair, old, new *Binary, limit int, opts norm.Options) ([]*analysis, error) {
 	oldObj, newObj := old.obj, new.obj
 
 	results := make([]*analysis, len(pairs))
-	var g errgroup.Group
+	g, ctx := errgroup.WithContext(context.Background())
 	g.SetLimit(limit)
 	inflight := semaphore.NewWeighted(analyzeBudget)
 	for i, p := range pairs {
+		if ctx.Err() != nil {
+			break
+		}
 		var size uint64
 		if p.Old != nil {
 			size += p.Old.Size
@@ -327,7 +332,7 @@ func analyze(pairs []*fndiff.Pair, old, new *Binary, limit int, opts norm.Option
 		}
 		weight := int64(min(size, analyzeBudget))
 		g.Go(func() error {
-			if err := inflight.Acquire(context.Background(), weight); err != nil {
+			if err := inflight.Acquire(ctx, weight); err != nil {
 				return err
 			}
 			defer inflight.Release(weight)
@@ -354,15 +359,8 @@ func analyze(pairs []*fndiff.Pair, old, new *Binary, limit int, opts norm.Option
 				}
 			}
 
-			oldSpills, oldSlots := countSpills(oldObj.Arch, oldInsts)
-			newSpills, newSlots := countSpills(oldObj.Arch, newInsts)
-			a := &analysis{
-				pair:       p,
-				instDelta:  countInsts(newInsts) - countInsts(oldInsts),
-				opDelta:    countOps(ops(oldInsts)).Delta(countOps(ops(newInsts))),
-				spillDelta: newSpills - oldSpills,
-				slotDelta:  newSlots - oldSlots,
-			}
+			a := &analysis{pair: p}
+			results[i] = a
 			if p.State == fndiff.StateChanged {
 				oldLines, newLines := fndiff.AlignLabels(
 					norm.NormalizeLines(p.Old.Name, oldInsts, opts.For(oldObj)),
@@ -375,13 +373,20 @@ func analyze(pairs []*fndiff.Pair, old, new *Binary, limit int, opts norm.Option
 				// same once targets become labels. Such a pair stays
 				// changed so its size delta is not reported as noise.
 				a.noise = p.Old.Size == p.New.Size && slices.Equal(oldLines, newLines)
-				if !a.noise {
-					a.edits = fndiff.Diff(oldLines, newLines)
-					a.oldAddrs = norm.Addrs(oldInsts)
-					a.newAddrs = norm.Addrs(newInsts)
+				if a.noise {
+					return nil
 				}
+				a.edits = fndiff.Diff(oldLines, newLines)
+				a.oldAddrs = norm.Addrs(oldInsts)
+				a.newAddrs = norm.Addrs(newInsts)
 			}
-			results[i] = a
+
+			oldSpills, oldSlots := countSpills(oldObj.Arch, oldInsts)
+			newSpills, newSlots := countSpills(oldObj.Arch, newInsts)
+			a.opDelta = countOps(ops(oldInsts)).Delta(countOps(ops(newInsts)))
+			a.instDelta = a.opDelta.Total()
+			a.spillDelta = newSpills - oldSpills
+			a.slotDelta = newSlots - oldSlots
 			return nil
 		})
 	}

@@ -36,9 +36,6 @@ func TestOps_ExcludesBytePadding(t *testing.T) {
 	if got := ops(insts); len(got) != 2 {
 		t.Errorf("ops = %v, want BYTE excluded", got)
 	}
-	if got := countInsts(insts); got != 2 {
-		t.Errorf("countInsts = %d, want 2", got)
-	}
 }
 
 func TestOpCount_DeltaAndAdd(t *testing.T) {

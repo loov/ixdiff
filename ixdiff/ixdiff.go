@@ -265,14 +265,3 @@ func ops(insts []norm.Inst) []string {
 	}
 	return out
 }
-
-// countInsts counts real instructions, excluding BYTE padding.
-func countInsts(insts []norm.Inst) int {
-	n := 0
-	for _, in := range insts {
-		if in.Op != "" {
-			n++
-		}
-	}
-	return n
-}
