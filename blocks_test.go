@@ -42,7 +42,9 @@ func TestBlockEnds_UsesRenderedMnemonic(t *testing.T) {
 		{Text: "BEQ X10, X0, \x01", Target: 3}, // conditional with label target
 		{Text: "RET", Target: -1},              // riscv64 return, raw Op JALR
 		{Text: "i32.const 1", Target: -1},
-		{Text: "return", Target: -1}, // wasm return
+		{Text: "return", Target: -1},    // wasm return
+		{Text: "INT $0x80", Target: -1}, // 386 syscall, returns
+		{Text: "INT $0x3", Target: -1},  // breakpoint trap
 	}
 	insts := []norm.Inst{
 		{Op: "ADD", Text: "ADD X10, X11"},
@@ -50,9 +52,11 @@ func TestBlockEnds_UsesRenderedMnemonic(t *testing.T) {
 		{Op: "JALR", Text: "RET"},
 		{Op: "i32.const", Text: "i32.const 1"},
 		{Op: "return", Text: "return"},
+		{Op: "INT", Text: "INT $0x80"},
+		{Op: "INT", Text: "INT $0x3"},
 	}
 	got := blockEnds(nl, insts)
-	want := map[int]bool{1: true, 2: true, 4: true}
+	want := map[int]bool{1: true, 2: true, 4: true, 6: true}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("blockEnds mismatch (-want +got):\n%s", diff)
 	}

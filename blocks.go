@@ -11,8 +11,12 @@ import (
 )
 
 // A block is a run of instructions entered only at its first line: it
-// starts at a branch target or after an unconditional control
-// transfer.
+// starts at a branch target or after any branch or unconditional
+// control transfer.
+//
+// wasm has structured control flow: its branches carry no
+// instruction target, so its blocks are cut only after return, br,
+// br_table and unreachable, and --blocks gains little there.
 type block struct {
 	lines []string
 	addrs []uint64
@@ -32,9 +36,11 @@ var unconditional = map[string]bool{
 	// riscv64, loong64, ppc64, and s390x.
 	"JMP": true, "RET": true,
 	"B":  true, // arm unconditional branch (conditionals render as B.EQ etc.)
-	"BR": true, // ppc64 and s390x unconditional branch, arm64 indirect
-	// Traps and inter-function padding.
-	"UD2": true, "INT": true, "UDF": true, "UNIMP": true,
+	"BR": true, // ppc64 and s390x unconditional branch
+	// Traps and inter-function padding. x86's INT is not listed: only
+	// the breakpoint INT $0x3 ends a block (see blockEnds), while 386
+	// syscalls (INT $0x80) return.
+	"UD2": true, "UDF": true, "UNIMP": true,
 	"BREAK": true, "EBREAK": true,
 	// wasm.
 	"return": true, "br": true, "br_table": true, "unreachable": true,
@@ -67,14 +73,14 @@ func splitBlocks(lines []string, addrs []uint64, leaders, ends map[int]bool) []b
 	return blocks
 }
 
-// blockEnds marks every instruction that terminates a basic block: an
-// intra-function branch (it has a label target), or an unconditional
-// transfer.
+// blockEnds marks every instruction that terminates a basic block:
+// an intra-function branch (it has a label target), an unconditional
+// transfer, or a breakpoint trap.
 func blockEnds(nl []norm.Line, insts []norm.Inst) map[int]bool {
 	ends := map[int]bool{}
 	for i, l := range nl {
 		op, _, _ := strings.Cut(insts[i].Text, " ")
-		if l.Target >= 0 || unconditional[op] {
+		if l.Target >= 0 || unconditional[op] || insts[i].Text == "INT $0x3" {
 			ends[i] = true
 		}
 	}
@@ -152,7 +158,7 @@ func matchBlocks(old, new []block) (moves []blockMove, restOld, restNew block) {
 	return moves, restOld, restNew
 }
 
-// writeFuncBlocks prints a block-matched diff of one changed function:
+// writeFuncBlocks prints a block-matched diff of a changed function:
 // identical blocks that only moved become one-line notes, and only the
 // genuinely unmatched instructions are diffed. Useful when the
 // compiler reordered basic blocks (e.g. PGO), where a linear diff
@@ -175,7 +181,7 @@ func (c *cmdDiff) writeFuncBlocks(w io.Writer, p ixdiff.Pair) error {
 
 	oldInsts, err := old.Disassemble(oldF)
 	if err != nil {
-		return fmt.Errorf("disassembling old %s: %w", p.Name, err)
+		return fmt.Errorf("disassembling old %s: %w", oldName, err)
 	}
 	newInsts, err := new.Disassemble(newF)
 	if err != nil {
@@ -208,13 +214,12 @@ func (c *cmdDiff) writeFuncBlocks(w io.Writer, p ixdiff.Pair) error {
 	return nil
 }
 
-// targetSet collects the branch-target instruction indices of lines.
+// targetSet collects the instruction indices that lead a block: the
+// function entry (index 0) and every branch target.
 func targetSet(lines []norm.Line) map[int]bool {
 	targets := map[int]bool{0: true}
-	for _, l := range lines {
-		if l.Target >= 0 {
-			targets[l.Target] = true
-		}
+	for _, t := range norm.Targets(lines) {
+		targets[t] = true
 	}
 	return targets
 }
