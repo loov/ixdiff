@@ -1,6 +1,8 @@
 package fndiff
 
 import (
+	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/loov/disasm/objfile"
@@ -33,18 +35,31 @@ func TestCanonicalName_StripsRenumberedParts(t *testing.T) {
 	}
 }
 
-func TestMatchRenames_PairsByCanonicalNameAndSimilarity(t *testing.T) {
-	mk := func(name string, state State) *Pair {
-		p := &Pair{Name: name, State: state}
-		fn := &objfile.Func{Name: name}
-		switch state {
-		case StateAdded:
-			p.New = fn
-		case StateRemoved:
-			p.Old = fn
-		}
-		return p
+// mk returns a single-sided pair for MatchRenames tests.
+func mk(name string, state State) *Pair {
+	p := &Pair{Name: name, State: state}
+	fn := &objfile.Func{Name: name}
+	switch state {
+	case StateAdded:
+		p.New = fn
+	case StateRemoved:
+		p.Old = fn
 	}
+	return p
+}
+
+// renames returns the new name -> old name of every renamed pair.
+func renames(pairs []*Pair) map[string]string {
+	got := map[string]string{}
+	for _, p := range pairs {
+		if p.RenamedFrom != "" {
+			got[p.Name] = p.RenamedFrom
+		}
+	}
+	return got
+}
+
+func TestMatchRenames_PairsByCanonicalNameAndSimilarity(t *testing.T) {
 	pairs := []*Pair{
 		mk("main.f.func2", StateAdded), // canonical match with .func1
 		mk("main.f.func1", StateRemoved),
@@ -53,8 +68,11 @@ func TestMatchRenames_PairsByCanonicalNameAndSimilarity(t *testing.T) {
 		mk("main.reallyGone", StateRemoved), // stays removed
 		{Name: "main.same", State: StateIdentical},
 	}
-	similar := func(old, new *objfile.Func) bool {
-		return old.Name == "main.oldName" && new.Name == "main.newName"
+	similar := func(old, new *objfile.Func) int {
+		if old.Name == "main.oldName" && new.Name == "main.newName" {
+			return 1000
+		}
+		return 0
 	}
 
 	got := MatchRenames(pairs, similar)
@@ -77,5 +95,64 @@ func TestMatchRenames_PairsByCanonicalNameAndSimilarity(t *testing.T) {
 	}
 	if len(got) != 4 {
 		t.Errorf("got %d pairs, want 4: %+v", len(got), got)
+	}
+}
+
+func TestMatchRenames_PrefersBestScore(t *testing.T) {
+	// a and b are near-identical; a2 equals a and b2 equals b. Taking
+	// the first acceptable candidate would cross them.
+	pairs := []*Pair{
+		mk("main.b2", StateAdded),
+		mk("main.a2", StateAdded),
+		mk("main.a", StateRemoved),
+		mk("main.b", StateRemoved),
+	}
+	similar := func(old, new *objfile.Func) int {
+		if old.Name[len("main."):] == new.Name[len("main."):len(new.Name)-1] {
+			return 1000
+		}
+		return 950
+	}
+
+	got := renames(MatchRenames(pairs, similar))
+	want := map[string]string{"main.a2": "main.a", "main.b2": "main.b"}
+	if !maps.Equal(got, want) {
+		t.Errorf("renames = %v, want %v", got, want)
+	}
+}
+
+func TestMatchRenames_OnlyWithinPackage(t *testing.T) {
+	pairs := []*Pair{
+		mk("p.x", StateRemoved),
+		mk("q.y", StateAdded),
+	}
+	similar := func(old, new *objfile.Func) int { return 1000 }
+
+	if got := renames(MatchRenames(pairs, similar)); len(got) != 0 {
+		t.Errorf("renames across packages: %v", got)
+	}
+}
+
+func TestMatchRenames_CapsCandidatesPerPackage(t *testing.T) {
+	// A package with too many candidates to score must not disable
+	// similarity matching in other packages.
+	var pairs []*Pair
+	for i := range 250 {
+		pairs = append(pairs,
+			mk(fmt.Sprintf("big.removed%d", i), StateRemoved),
+			mk(fmt.Sprintf("big.added%d", i), StateAdded))
+	}
+	pairs = append(pairs, mk("main.old", StateRemoved), mk("main.new", StateAdded))
+	similar := func(old, new *objfile.Func) int {
+		if old.Name == "main.old" && new.Name == "main.new" {
+			return 1000
+		}
+		return 0
+	}
+
+	got := renames(MatchRenames(pairs, similar))
+	want := map[string]string{"main.new": "main.old"}
+	if !maps.Equal(got, want) {
+		t.Errorf("renames = %v, want %v", got, want)
 	}
 }

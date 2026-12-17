@@ -388,13 +388,13 @@ func analyze(pairs []*fndiff.Pair, old, new *Binary, limit int, opts norm.Option
 	return results, nil
 }
 
-// bodySimilar returns the rename-detection predicate: two functions
-// from the same package with sizes within 20% whose normalized bodies
-// are at least 90% identical lines. The predicate is called for every
-// added×removed candidate, so normalized bodies are memoized and the
-// edit script is only computed once cheap bounds allow a match. It is
-// not safe for concurrent use.
-func bodySimilar(old, new *Binary, opts norm.Options) func(oldF, newF *objfile.Func) bool {
+// bodySimilar returns the rename-detection score for
+// fndiff.MatchRenames, which only offers functions of the same
+// package: zero unless the sizes are within 20% and the normalized
+// bodies are similar (see similarity). The score is called for every
+// added×removed candidate, so normalized bodies are memoized. It is not
+// safe for concurrent use.
+func bodySimilar(old, new *Binary, opts norm.Options) func(oldF, newF *objfile.Func) int {
 	// Each side normalizes under its own symbol name so
 	// self-referencing branches become labels on both sides and a
 	// pure rename compares equal.
@@ -414,32 +414,44 @@ func bodySimilar(old, new *Binary, opts norm.Options) func(oldF, newF *objfile.F
 	}
 	oldLines, newLines := normalized(old), normalized(new)
 
-	return func(oldF, newF *objfile.Func) bool {
+	return func(oldF, newF *objfile.Func) int {
 		small, large := oldF.Size, newF.Size
 		if small > large {
 			small, large = large, small
 		}
-		if small*5 < large*4 || pkgOf(oldF.Name) != pkgOf(newF.Name) {
-			return false
+		if small*5 < large*4 {
+			return 0
 		}
-		a, b := oldLines(oldF), newLines(newF)
-		if a == nil || b == nil {
-			return false
-		}
-		need := max(len(a), len(b)) * 9
-		// Common lines are at most the shorter side, and at most the
-		// multiset intersection; both bound the edit script's matches.
-		if min(len(a), len(b))*10 < need || commonLines(a, b)*10 < need {
-			return false
-		}
-		equal := 0
-		for _, e := range fndiff.Diff(a, b) {
-			if e.Op == fndiff.OpEqual {
-				equal++
-			}
-		}
-		return equal*10 >= need
+		return similarity(oldLines(oldF), newLines(newF))
 	}
+}
+
+// similarity returns how alike two normalized bodies are, in per mille
+// of the longer body's lines that the edit script keeps equal. It is
+// zero below 900, and zero when either body is empty, so that nothing
+// is matched on the absence of code. The edit script is only computed
+// once cheap bounds allow a match.
+func similarity(a, b []string) int {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	longest := max(len(a), len(b))
+	need := longest * 9
+	// Common lines are at most the shorter side, and at most the
+	// multiset intersection; both bound the edit script's matches.
+	if min(len(a), len(b))*10 < need || commonLines(a, b)*10 < need {
+		return 0
+	}
+	equal := 0
+	for _, e := range fndiff.Diff(a, b) {
+		if e.Op == fndiff.OpEqual {
+			equal++
+		}
+	}
+	if equal*10 < need {
+		return 0
+	}
+	return equal * 1000 / longest
 }
 
 // commonLines counts the lines of a and b in common, as a multiset.
