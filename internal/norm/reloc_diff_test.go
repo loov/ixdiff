@@ -79,13 +79,19 @@ func buildELF(t *testing.T, arch string, code []byte, img image) []byte {
 		addSym(s, elf.STT_OBJECT, 2)
 	}
 
-	le := binary.LittleEndian
+	// put writes fixed-size ELF structures; with a bytes.Buffer and
+	// these types binary.Write cannot fail.
+	put := func(buf *bytes.Buffer, v any) {
+		if err := binary.Write(buf, binary.LittleEndian, v); err != nil {
+			panic(err)
+		}
+	}
 	var symtab bytes.Buffer
 	for _, s := range syms {
 		if is64 {
-			binary.Write(&symtab, le, elf.Sym64{Name: s.name, Info: s.info, Shndx: s.shndx, Value: s.value, Size: s.size})
+			put(&symtab, elf.Sym64{Name: s.name, Info: s.info, Shndx: s.shndx, Value: s.value, Size: s.size})
 		} else {
-			binary.Write(&symtab, le, elf.Sym32{Name: s.name, Value: uint32(s.value), Size: uint32(s.size), Info: s.info, Shndx: s.shndx})
+			put(&symtab, elf.Sym32{Name: s.name, Value: uint32(s.value), Size: uint32(s.size), Info: s.info, Shndx: s.shndx})
 		}
 	}
 
@@ -116,11 +122,11 @@ func buildELF(t *testing.T, arch string, code []byte, img image) []byte {
 	ident := [elf.EI_NIDENT]byte{0x7f, 'E', 'L', 'F', byte(elf.ELFCLASS32), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)}
 	if is64 {
 		ident[elf.EI_CLASS] = byte(elf.ELFCLASS64)
-		binary.Write(&out, le, elf.Header64{Ident: ident, Type: uint16(elf.ET_EXEC), Machine: uint16(machine),
+		put(&out, elf.Header64{Ident: ident, Type: uint16(elf.ET_EXEC), Machine: uint16(machine),
 			Version: uint32(elf.EV_CURRENT), Shoff: off, Ehsize: uint16(ehsize),
 			Shentsize: uint16(shentsize), Shnum: uint16(len(sections)), Shstrndx: uint16(len(sections) - 1)})
 	} else {
-		binary.Write(&out, le, elf.Header32{Ident: ident, Type: uint16(elf.ET_EXEC), Machine: uint16(machine),
+		put(&out, elf.Header32{Ident: ident, Type: uint16(elf.ET_EXEC), Machine: uint16(machine),
 			Version: uint32(elf.EV_CURRENT), Shoff: uint32(off), Ehsize: uint16(ehsize),
 			Shentsize: uint16(shentsize), Shnum: uint16(len(sections)), Shstrndx: uint16(len(sections) - 1)})
 	}
@@ -130,10 +136,10 @@ func buildELF(t *testing.T, arch string, code []byte, img image) []byte {
 	out.Write(shstrtab)
 	for _, s := range sections {
 		if is64 {
-			binary.Write(&out, le, elf.Section64{Name: s.name, Type: uint32(s.typ), Flags: uint64(s.flags),
+			put(&out, elf.Section64{Name: s.name, Type: uint32(s.typ), Flags: uint64(s.flags),
 				Addr: s.addr, Off: s.off, Size: s.size, Link: s.link, Info: s.info, Addralign: 1, Entsize: uint64(s.ents)})
 		} else {
-			binary.Write(&out, le, elf.Section32{Name: s.name, Type: uint32(s.typ), Flags: uint32(s.flags),
+			put(&out, elf.Section32{Name: s.name, Type: uint32(s.typ), Flags: uint32(s.flags),
 				Addr: uint32(s.addr), Off: uint32(s.off), Size: uint32(s.size), Link: s.link, Info: s.info, Addralign: 1, Entsize: s.ents})
 		}
 	}
