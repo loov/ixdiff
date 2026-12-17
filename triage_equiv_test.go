@@ -14,7 +14,7 @@ import (
 // the fast triage: whenever RelocOnly claims a pair is relocation-only
 // noise, the full normalize-and-align path must agree. The reverse —
 // the fast path failing to recognize noise — is only a missed speedup
-// and is allowed. This harness caught the zero-displacement <lo12>
+// and is allowed. This harness caught the zero-displacement <lo>
 // masking bug.
 func TestRelocOnly_NeverContradictsFullAnalysis(t *testing.T) {
 	// Only arches with a RelocOnly fast path (see the switch in
@@ -26,14 +26,8 @@ func TestRelocOnly_NeverContradictsFullAnalysis(t *testing.T) {
 			{GOOS: "linux", GOARCH: arch, Tags: "pad"},
 		} {
 			t.Run(arch+"/"+variant.GCFlags+variant.Tags, func(t *testing.T) {
-				base, err := objfile.Open(testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: arch}))
-				if err != nil {
-					t.Fatalf("Open base: %v", err)
-				}
-				other, err := objfile.Open(testbin.Build(t, variant))
-				if err != nil {
-					t.Fatalf("Open variant: %v", err)
-				}
+				base := openFixture(t, testbin.Config{GOOS: "linux", GOARCH: arch})
+				other := openFixture(t, variant)
 				if fired := checkTriageEquivalence(t, base, other); fired == 0 {
 					t.Error("fast path never fired, harness is vacuous for this arch")
 				}
@@ -48,31 +42,15 @@ func TestRelocOnly_NeverContradictsFullAnalysis(t *testing.T) {
 // normalize back to identical lines. Any pair that does not means an
 // unstable operand kind leaked through.
 func TestWasm_PadShiftIsPureNoise(t *testing.T) {
-	old, err := objfile.Open(testbin.Build(t, testbin.Config{GOOS: "wasip1", GOARCH: "wasm"}))
-	if err != nil {
-		t.Fatalf("Open base: %v", err)
-	}
-	new, err := objfile.Open(testbin.Build(t, testbin.Config{GOOS: "wasip1", GOARCH: "wasm", Tags: "pad"}))
-	if err != nil {
-		t.Fatalf("Open pad: %v", err)
-	}
+	oldBin := openFixture(t, testbin.Config{GOOS: "wasip1", GOARCH: "wasm"})
+	newBin := openFixture(t, testbin.Config{GOOS: "wasip1", GOARCH: "wasm", Tags: "pad"})
 	changed, noisy := 0, 0
-	for _, p := range fndiff.Compare(old, new) {
+	for _, p := range fndiff.Compare(oldBin, newBin) {
 		if p.State != fndiff.StateChanged {
 			continue
 		}
 		changed++
-		oldInsts, err := old.Disassemble(p.Old)
-		if err != nil {
-			t.Fatalf("Decode old %s: %v", p.Name, err)
-		}
-		newInsts, err := new.Disassemble(p.New)
-		if err != nil {
-			t.Fatalf("Decode new %s: %v", p.Name, err)
-		}
-		oldLines, newLines := fndiff.AlignLabels(
-			norm.NormalizeLines(p.Old.Name, oldInsts, norm.Options{IsAddr: old.Contains}),
-			norm.NormalizeLines(p.New.Name, newInsts, norm.Options{IsAddr: new.Contains}))
+		oldLines, newLines := normalizePair(t, oldBin, newBin, p)
 		if slices.Equal(oldLines, newLines) {
 			noisy++
 			continue
@@ -87,30 +65,20 @@ func TestWasm_PadShiftIsPureNoise(t *testing.T) {
 
 // checkTriageEquivalence verifies the property over every changed pair
 // of two binaries and returns how often the fast path fired.
-func checkTriageEquivalence(t *testing.T, old, new *objfile.Binary) int {
+func checkTriageEquivalence(t *testing.T, oldBin, newBin *objfile.Binary) int {
 	t.Helper()
 	fast, contradictions := 0, 0
-	for _, p := range fndiff.Compare(old, new) {
+	for _, p := range fndiff.Compare(oldBin, newBin) {
 		if p.State != fndiff.StateChanged {
 			continue
 		}
-		if !norm.RelocOnly(old.Arch, p.Old.Code(), p.New.Code(),
-			p.Old.Addr, p.New.Addr, old.Lookup, new.Lookup, old.DataSym, new.DataSym) {
+		if !norm.RelocOnly(oldBin.Arch, p.Old.Code(), p.New.Code(),
+			p.Old.Addr, p.New.Addr, oldBin.Lookup, newBin.Lookup, oldBin.DataSym, newBin.DataSym) {
 			continue
 		}
 		fast++
 
-		oldInsts, err := old.Disassemble(p.Old)
-		if err != nil {
-			t.Fatalf("Decode old %s: %v", p.Name, err)
-		}
-		newInsts, err := new.Disassemble(p.New)
-		if err != nil {
-			t.Fatalf("Decode new %s: %v", p.Name, err)
-		}
-		oldLines, newLines := fndiff.AlignLabels(
-			norm.NormalizeLines(p.Old.Name, oldInsts, norm.Options{IsAddr: old.Contains, DataSym: old.DataSym}),
-			norm.NormalizeLines(p.New.Name, newInsts, norm.Options{IsAddr: new.Contains, DataSym: new.DataSym}))
+		oldLines, newLines := normalizePair(t, oldBin, newBin, p)
 		if !slices.Equal(oldLines, newLines) {
 			contradictions++
 			reportLineDiff(t, p.Name+": fast path claims noise, full path disagrees", oldLines, newLines)
@@ -118,6 +86,36 @@ func checkTriageEquivalence(t *testing.T, old, new *objfile.Binary) int {
 	}
 	t.Logf("fast path fired on %d changed pairs, %d contradictions", fast, contradictions)
 	return fast
+}
+
+// openFixture builds and opens a fixture binary, closing it when the
+// test ends.
+func openFixture(t *testing.T, cfg testbin.Config) *objfile.Binary {
+	t.Helper()
+	bin, err := objfile.Open(testbin.Build(t, cfg))
+	if err != nil {
+		t.Fatalf("open %s/%s %s: %v", cfg.GOOS, cfg.GOARCH, cfg.Tags, err)
+	}
+	t.Cleanup(func() { bin.Close() })
+	return bin
+}
+
+// normalizePair disassembles both sides of p and normalizes them with
+// the options ixdiff.Compare uses (without --mask-sp), label-aligned.
+func normalizePair(t *testing.T, oldBin, newBin *objfile.Binary, p *fndiff.Pair) (oldLines, newLines []string) {
+	t.Helper()
+	oldInsts, err := oldBin.Disassemble(p.Old)
+	if err != nil {
+		t.Fatalf("Disassemble old %s: %v", p.Name, err)
+	}
+	newInsts, err := newBin.Disassemble(p.New)
+	if err != nil {
+		t.Fatalf("Disassemble new %s: %v", p.Name, err)
+	}
+	opts := norm.Options{Arch: oldBin.Arch}
+	return fndiff.AlignLabels(
+		norm.NormalizeLines(p.Old.Name, oldInsts, opts.For(oldBin)),
+		norm.NormalizeLines(p.New.Name, newInsts, opts.For(newBin)))
 }
 
 // reportLineDiff reports the first differing line between two
