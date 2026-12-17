@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -94,52 +95,28 @@ func writeSummary(w io.Writer, pairs []ixdiff.Pair, top int, sortBy string, stat
 
 // sortedOps orders mnemonics by descending |delta|, then name.
 func sortedOps(counts ixdiff.OpCount) []string {
-	ops := make([]string, 0, len(counts))
-	for op := range counts {
-		ops = append(ops, op)
-	}
+	ops := slices.Collect(maps.Keys(counts))
 	slices.SortFunc(ops, func(a, b string) int {
-		if d := abs(counts[b]) - abs(counts[a]); d != 0 {
-			return d
-		}
-		return cmp.Compare(a, b)
+		return cmp.Or(cmp.Compare(abs(counts[b]), abs(counts[a])), cmp.Compare(a, b))
 	})
 	return ops
 }
 
-// rankPairs returns the top non-identical functions ordered by
-// absolute size or instruction-count delta, or by name; zero-delta
-// entries are omitted. A non-nil states set keeps only those states.
+// rankPairs returns the top changed, added, and removed functions
+// ordered by descending absolute delta of the --sort key (size, insts,
+// spills, or slots), or by name, with name breaking ties. A function
+// whose key delta is zero still ranks, below the others: a same-size
+// register-allocation change is a change. Identical and
+// relocation-only pairs never rank; the summary counts relocations
+// separately. A non-nil states set keeps only those states.
 func rankPairs(pairs []ixdiff.Pair, top int, sortBy string, states map[ixdiff.State]bool) []ixdiff.Pair {
 	ranked := make([]ixdiff.Pair, 0, len(pairs))
 	for _, p := range pairs {
-		if p.State == ixdiff.Identical {
+		if p.State == ixdiff.Identical || p.State == ixdiff.RelocationOnly {
 			continue
 		}
 		if states != nil && !states[p.State] {
 			continue
-		}
-		switch sortBy {
-		case "size":
-			if p.SizeDelta == 0 {
-				continue
-			}
-		case "insts":
-			if p.InstDelta == 0 {
-				continue
-			}
-		case "spills":
-			if p.SpillDelta == 0 {
-				continue
-			}
-		case "slots":
-			if p.SlotDelta == 0 {
-				continue
-			}
-		case "name":
-			if p.SizeDelta == 0 && p.InstDelta == 0 && p.SpillDelta == 0 && p.SlotDelta == 0 {
-				continue
-			}
 		}
 		ranked = append(ranked, p)
 	}
@@ -147,19 +124,16 @@ func rankPairs(pairs []ixdiff.Pair, top int, sortBy string, states map[ixdiff.St
 		var d int
 		switch sortBy {
 		case "insts":
-			d = abs(b.InstDelta) - abs(a.InstDelta)
+			d = cmp.Compare(abs(b.InstDelta), abs(a.InstDelta))
 		case "spills":
-			d = abs(b.SpillDelta) - abs(a.SpillDelta)
+			d = cmp.Compare(abs(b.SpillDelta), abs(a.SpillDelta))
 		case "slots":
-			d = abs(b.SlotDelta) - abs(a.SlotDelta)
+			d = cmp.Compare(abs(b.SlotDelta), abs(a.SlotDelta))
 		case "name":
 		default:
-			d = int(abs64(b.SizeDelta) - abs64(a.SizeDelta))
+			d = cmp.Compare(abs(b.SizeDelta), abs(a.SizeDelta))
 		}
-		if d != 0 {
-			return d
-		}
-		return cmp.Compare(a.Name, b.Name)
+		return cmp.Or(d, cmp.Compare(a.Name, b.Name))
 	})
 	if len(ranked) > top {
 		ranked = ranked[:top]
@@ -167,8 +141,8 @@ func rankPairs(pairs []ixdiff.Pair, top int, sortBy string, states map[ixdiff.St
 	return ranked
 }
 
-// writeTop prints the top-N functions ranked by absolute size or
-// instruction-count delta.
+// writeTop prints the functions chosen by rankPairs as a table of
+// their size, instruction, spill, and slot deltas.
 func writeTop(w io.Writer, pairs []ixdiff.Pair, top int, sortBy string, states map[ixdiff.State]bool) {
 	ranked := rankPairs(pairs, top, sortBy, states)
 	if len(ranked) == 0 {
@@ -182,17 +156,11 @@ func writeTop(w io.Writer, pairs []ixdiff.Pair, top int, sortBy string, states m
 	fmt.Fprintf(w, "\ntop %d by %s:\n", len(ranked), order)
 	fmt.Fprintf(w, "  %10s %8s %8s %8s %-9s %s\n", "bytes", "insts", "spills", "slots", "state", "function")
 	for _, p := range ranked {
-		insts, spills, slots := "-", "-", "-"
-		if p.State != ixdiff.RelocationOnly {
-			insts = fmt.Sprintf("%+d", p.InstDelta)
-			spills = fmt.Sprintf("%+d", p.SpillDelta)
-			slots = fmt.Sprintf("%+d", p.SlotDelta)
-		}
 		name := p.Name
 		if p.RenamedFrom != "" {
 			name += " (was " + p.RenamedFrom + ")"
 		}
-		fmt.Fprintf(w, "  %+10d %8s %8s %8s %-9s %s\n", p.SizeDelta, insts, spills, slots, displayState(p.State), name)
+		fmt.Fprintf(w, "  %+10d %+8d %+8d %+8d %-9s %s\n", p.SizeDelta, p.InstDelta, p.SpillDelta, p.SlotDelta, displayState(p.State), name)
 	}
 }
 
@@ -506,14 +474,8 @@ func truncate(s string, n int) string {
 	return s[:i] + "..."
 }
 
-func abs(v int) int {
-	if v < 0 {
-		return -v
-	}
-	return v
-}
-
-func abs64(v int64) int64 {
+// abs returns the absolute value of v.
+func abs[T int | int64](v T) T {
 	if v < 0 {
 		return -v
 	}

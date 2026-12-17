@@ -233,3 +233,38 @@ func TestTruncate_CutsOnRuneBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestRankPairs_KeepsZeroDeltaChanges(t *testing.T) {
+	pairs := []ixdiff.Pair{
+		{Name: "a.identical", State: ixdiff.Identical},
+		{Name: "a.reloc", State: ixdiff.RelocationOnly},
+		// A register-allocation change at the same size and count.
+		{Name: "a.regalloc", State: ixdiff.Changed},
+		{Name: "a.grew", State: ixdiff.Changed, SizeDelta: 8, InstDelta: 2, SpillDelta: 1, SlotDelta: 1},
+		{Name: "a.added", State: ixdiff.Added, SizeDelta: -16, InstDelta: -4},
+	}
+	for _, sortBy := range []string{"size", "insts", "spills", "slots", "name"} {
+		t.Run(sortBy, func(t *testing.T) {
+			var got []string
+			for _, p := range rankPairs(pairs, 10, sortBy, nil) {
+				got = append(got, p.Name)
+			}
+			want := map[string][]string{
+				"size":   {"a.added", "a.grew", "a.regalloc"},
+				"insts":  {"a.added", "a.grew", "a.regalloc"},
+				"spills": {"a.grew", "a.added", "a.regalloc"},
+				"slots":  {"a.grew", "a.added", "a.regalloc"},
+				"name":   {"a.added", "a.grew", "a.regalloc"},
+			}[sortBy]
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("rankPairs by %s (-want +got):\n%s", sortBy, diff)
+			}
+		})
+	}
+	if got := rankPairs(pairs, 1, "size", nil); len(got) != 1 || got[0].Name != "a.added" {
+		t.Errorf("top 1 = %v, want a.added", got)
+	}
+	if got := rankPairs(pairs, 10, "size", map[ixdiff.State]bool{ixdiff.Changed: true, ixdiff.RelocationOnly: true}); len(got) != 2 {
+		t.Errorf("--state changed kept %d pairs, want the 2 changed ones", len(got))
+	}
+}
