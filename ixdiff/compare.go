@@ -260,26 +260,38 @@ func layoutKind(b *Binary) string {
 func (d *Diff) Pairs() []Pair { return d.pairs }
 
 // SizeDelta returns the total function size change in bytes.
-func (d *Diff) SizeDelta() int64 {
-	var total int64
-	for _, p := range d.pairs {
-		total += p.SizeDelta
-	}
-	return total
-}
+func (d *Diff) SizeDelta() int64 { return Summarize(d.pairs).SizeDelta }
 
 // OpDelta returns the aggregated per-mnemonic instruction count
-// change. Relocation-only pairs are excluded and entries that cancel
-// out are removed.
-func (d *Diff) OpDelta() OpCount {
-	total := OpCount{}
-	for _, p := range d.pairs {
-		if p.State != RelocationOnly {
-			total.Add(p.OpDelta)
-		}
+// change, without the entries that cancel out.
+func (d *Diff) OpDelta() OpCount { return Summarize(d.pairs).Ops }
+
+// Summary totals a set of pairs.
+type Summary struct {
+	// Counts is the number of pairs in each state.
+	Counts map[State]int
+	// SizeDelta, InstDelta, SpillDelta, and SlotDelta sum the pairs'
+	// deltas. Identical and relocation-only pairs contribute nothing.
+	SizeDelta                        int64
+	InstDelta, SpillDelta, SlotDelta int
+	// Ops sums the pairs' OpDelta, without the entries that cancel out.
+	Ops OpCount
+}
+
+// Summarize totals pairs, typically a filtered subset of [Diff.Pairs].
+// The maps in the result are never nil.
+func Summarize(pairs []Pair) Summary {
+	s := Summary{Counts: map[State]int{}, Ops: OpCount{}}
+	for _, p := range pairs {
+		s.Counts[p.State]++
+		s.SizeDelta += p.SizeDelta
+		s.InstDelta += p.InstDelta
+		s.SpillDelta += p.SpillDelta
+		s.SlotDelta += p.SlotDelta
+		s.Ops.Add(p.OpDelta)
 	}
-	total.Compact()
-	return total
+	s.Ops.Compact()
+	return s
 }
 
 // Packages returns the changes aggregated by package, ordered by

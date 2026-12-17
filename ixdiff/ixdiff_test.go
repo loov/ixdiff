@@ -272,15 +272,59 @@ func TestDiff_LinesPerState(t *testing.T) {
 	}
 }
 
+func TestSummarize_TotalsPairs(t *testing.T) {
+	pairs := []ixdiff.Pair{
+		{Name: "a.f", State: ixdiff.Identical},
+		{Name: "a.g", State: ixdiff.RelocationOnly},
+		{Name: "a.h", State: ixdiff.Changed, SizeDelta: 16, InstDelta: 2, SpillDelta: 1, SlotDelta: 2,
+			OpDelta: ixdiff.OpCount{"CALL": 1, "MOV": 1}},
+		{Name: "b.f", State: ixdiff.Added, SizeDelta: 32, InstDelta: 3,
+			OpDelta: ixdiff.OpCount{"MOV": 2, "RET": 1}},
+		{Name: "b.g", State: ixdiff.Removed, SizeDelta: -8, InstDelta: -2, SpillDelta: -3,
+			OpDelta: ixdiff.OpCount{"CALL": -1, "RET": -1}},
+	}
+	want := ixdiff.Summary{
+		Counts: map[ixdiff.State]int{
+			ixdiff.Identical: 1, ixdiff.RelocationOnly: 1, ixdiff.Changed: 1,
+			ixdiff.Added: 1, ixdiff.Removed: 1,
+		},
+		SizeDelta:  40,
+		InstDelta:  3,
+		SpillDelta: -2,
+		SlotDelta:  2,
+		Ops:        ixdiff.OpCount{"MOV": 3},
+	}
+	if diff := cmp.Diff(want, ixdiff.Summarize(pairs)); diff != "" {
+		t.Errorf("Summarize mismatch (-want +got):\n%s", diff)
+	}
+
+	empty := ixdiff.Summarize(nil)
+	if empty.Counts == nil || empty.Ops == nil {
+		t.Errorf("Summarize(nil) = %+v, want non-nil maps", empty)
+	}
+}
+
 func TestDiff_AggregatesAreConsistent(t *testing.T) {
 	d := compare(t, base, noinline)
 
 	var sizeDelta int64
+	ops := ixdiff.OpCount{}
 	for _, p := range d.Pairs() {
 		sizeDelta += p.SizeDelta
+		for op, n := range p.OpDelta {
+			ops[op] += n
+		}
 	}
 	if got := d.SizeDelta(); got != sizeDelta {
 		t.Errorf("SizeDelta = %d, want pair sum %d", got, sizeDelta)
+	}
+	for op, n := range ops {
+		if n == 0 {
+			delete(ops, op)
+		}
+	}
+	if diff := cmp.Diff(ops, d.OpDelta()); diff != "" {
+		t.Errorf("OpDelta differs from the pair sum (-want +got):\n%s", diff)
 	}
 
 	// Disabling inlining outlines functions, adding CALL instructions.
