@@ -20,7 +20,10 @@ func TestPkgOf_ExtractsPackagePaths(t *testing.T) {
 		{"slices.pdqsortCmpFunc[go.shape.string]", "slices"},
 		{"runtime.morestack_noctxt.abi0", "runtime"},
 		{"type:.eq.sync.entry", "type:"},
-		{"crosscall2", "crosscall2"},
+		{"gopkg.in/yaml%2ev3.Marshal", "gopkg.in/yaml.v3"},
+		{"example.com/a%25b/c.F", "example.com/a%b/c"},
+		{"crosscall2", ""},
+		{"x_cgo_init", ""},
 	}
 	for _, tt := range tests {
 		if got := pkgOf(tt.name); got != tt.want {

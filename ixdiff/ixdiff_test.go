@@ -304,6 +304,32 @@ func TestSummarize_TotalsPairs(t *testing.T) {
 	}
 }
 
+func TestPackageDeltas_OrdersAndExcludes(t *testing.T) {
+	pairs := []ixdiff.Pair{
+		{Name: "a.f", State: ixdiff.Changed, SizeDelta: 8, InstDelta: 1},
+		{Name: "a.g", State: ixdiff.Added, SizeDelta: 8, InstDelta: 2},
+		{Name: "a.h", State: ixdiff.Identical},
+		{Name: "b.f", State: ixdiff.Removed, SizeDelta: -16, SpillDelta: -1},
+		{Name: "c.f", State: ixdiff.Changed, SizeDelta: 24, SlotDelta: 2},
+		{Name: "c.g", State: ixdiff.RelocationOnly},
+		{Name: "d.f", State: ixdiff.Identical},
+		{Name: "e.f", State: ixdiff.RelocationOnly},
+		{Name: "x_cgo_init", State: ixdiff.Changed, SizeDelta: 1},
+		{Name: "crosscall2", State: ixdiff.Changed, SizeDelta: 2},
+	}
+	want := []ixdiff.PackageDelta{
+		{Name: "c", SizeDelta: 24, SlotDelta: 2, Changed: 1},
+		// a and b tie on |size delta| and order by name.
+		{Name: "a", SizeDelta: 16, InstDelta: 3, Changed: 1, Added: 1},
+		{Name: "b", SizeDelta: -16, SpillDelta: -1, Removed: 1},
+		// Symbols without a package share one bucket.
+		{Name: "", SizeDelta: 3, Changed: 2},
+	}
+	if diff := cmp.Diff(want, ixdiff.PackageDeltas(pairs)); diff != "" {
+		t.Errorf("PackageDeltas mismatch (-want +got):\n%s", diff)
+	}
+}
+
 func TestDiff_AggregatesAreConsistent(t *testing.T) {
 	d := compare(t, base, noinline)
 

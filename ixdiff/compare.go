@@ -294,8 +294,9 @@ func Summarize(pairs []Pair) Summary {
 	return s
 }
 
-// Packages returns the changes aggregated by package, ordered by
-// descending |size delta|.
+// Packages returns the changes aggregated by package, as
+// [PackageDeltas] of [Diff.Pairs]: ordered by descending |size delta|
+// then name, without identical and relocation-only pairs.
 func (d *Diff) Packages() []PackageDelta { return PackageDeltas(d.pairs) }
 
 // Lines returns the edit script of a pair, which must be one of

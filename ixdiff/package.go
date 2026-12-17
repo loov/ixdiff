@@ -2,26 +2,38 @@ package ixdiff
 
 import (
 	"cmp"
+	"net/url"
 	"slices"
 	"strings"
 )
 
 // pkgOf extracts the package part of a Go symbol name: everything up
 // to the first dot after the last slash, with generic type arguments
-// stripped first. Runtime-generated symbols like type:.eq.x group
-// under their prefix.
+// stripped first. The linker escapes dots in the last path element
+// ("gopkg.in/yaml%2ev3"); they are unescaped so the result is the
+// import path. Runtime-generated symbols like type:.eq.x group under
+// their prefix. Names without a dot, such as cgo and C functions, have
+// no package: the result is empty.
 func pkgOf(name string) string {
 	if i := strings.IndexByte(name, '['); i >= 0 {
 		name = name[:i]
 	}
 	start := strings.LastIndexByte(name, '/') + 1
-	if i := strings.IndexByte(name[start:], '.'); i >= 0 {
-		return name[:start+i]
+	i := strings.IndexByte(name[start:], '.')
+	if i < 0 {
+		return ""
 	}
-	return name
+	pkg := name[:start+i]
+	if strings.Contains(pkg, "%") {
+		if u, err := url.PathUnescape(pkg); err == nil {
+			pkg = u
+		}
+	}
+	return pkg
 }
 
-// PackageDelta aggregates the changes within one package.
+// PackageDelta aggregates the changes within one package. The JSON
+// tags define the CLI's JSON output for the package rollup.
 type PackageDelta struct {
 	Name       string `json:"name"`
 	SizeDelta  int64  `json:"size_delta"`
@@ -35,7 +47,8 @@ type PackageDelta struct {
 
 // PackageDeltas aggregates pairs by package, ordered by descending
 // |size delta|, then name. Identical and relocation-only pairs are
-// excluded: they carry no code change.
+// excluded: they carry no code change. Functions without a package
+// (see [Func.Package]) share the row with the empty name.
 func PackageDeltas(pairs []Pair) []PackageDelta {
 	byPkg := map[string]*PackageDelta{}
 	for _, p := range pairs {
@@ -67,8 +80,8 @@ func PackageDeltas(pairs []Pair) []PackageDelta {
 		out = append(out, *d)
 	}
 	slices.SortFunc(out, func(a, b PackageDelta) int {
-		if d := abs64(b.SizeDelta) - abs64(a.SizeDelta); d != 0 {
-			return int(d)
+		if c := cmp.Compare(abs64(b.SizeDelta), abs64(a.SizeDelta)); c != 0 {
+			return c
 		}
 		return cmp.Compare(a.Name, b.Name)
 	})

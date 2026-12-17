@@ -180,7 +180,7 @@ func (b *Binary) layout() (text int64, pad Padding) {
 // its fields.
 type Func struct {
 	Name    string
-	Package string // the package part of Name, e.g. "net/url"
+	Package string // the package part of Name, e.g. "net/url"; empty for non-Go symbols without a dot
 	Addr    uint64 // virtual address; wasm: function index; archives: file offset
 	Size    int64  // size of the function body in bytes
 
