@@ -28,21 +28,13 @@ func relocOnlyX86(oldCode, newCode []byte, oldAddr, newAddr uint64,
 	oldSym, newSym SymLookup, mode int) bool {
 	off := 0
 	for off < len(oldCode) {
-		oi, oerr := x86asm.Decode(oldCode[off:], mode)
-		ni, nerr := x86asm.Decode(newCode[off:], mode)
+		oi, oerr := decodeX86(oldCode[off:], mode)
+		ni, nerr := decodeX86(newCode[off:], mode)
 		if oerr != nil || nerr != nil || oi.Op == 0 || ni.Op == 0 {
 			// Without instruction boundaries the remaining bytes cannot
 			// be checked: equal displacements at shifted addresses can
 			// reach different symbols, so even an exact byte match
 			// proves nothing. Full analysis decides.
-			return false
-		}
-		if oi.Op == x86asm.VZEROUPPER || oi.Op == x86asm.VZEROALL {
-			// x86asm decodes these with a ModRM byte they do not have,
-			// swallowing the first byte of the next instruction, and
-			// the full path (objfile.Disassemble) walks on from that
-			// wrong length. Walking the true stream here would judge
-			// different instructions than the full path renders.
 			return false
 		}
 		if oi.Op != ni.Op || oi.Len != ni.Len || oi.Prefix != ni.Prefix {
@@ -129,4 +121,21 @@ func sameSym(oldAddr, newAddr uint64, oldSym, newSym SymLookup) bool {
 	oldName, oldBase := oldSym(oldAddr)
 	newName, newBase := newSym(newAddr)
 	return oldName == newName && (oldName == "" || oldAddr-oldBase == newAddr-newBase)
+}
+
+// decodeX86 decodes one instruction as objfile.Disassemble does,
+// including its VZEROUPPER/VZEROALL length correction: x86asm consumes
+// a ModRM byte these lack, while their VEX bytes are recorded as
+// prefixes and the opcode follows them. Both paths must walk the same
+// instruction stream.
+func decodeX86(code []byte, mode int) (x86asm.Inst, error) {
+	inst, err := x86asm.Decode(code, mode)
+	if err == nil && (inst.Op == x86asm.VZEROUPPER || inst.Op == x86asm.VZEROALL) {
+		n := 0
+		for n < len(inst.Prefix) && inst.Prefix[n] != 0 {
+			n++
+		}
+		inst.Len = n + 1
+	}
+	return inst, err
 }
