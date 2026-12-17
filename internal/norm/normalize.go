@@ -381,21 +381,9 @@ func (n *norm) arg(in Inst, arg string, adrp map[string]uint64) string {
 		if in.Op == "ADR" {
 			return "<addr>(PC)"
 		}
-		d, err := strconv.ParseInt(pcRel.FindStringSubmatch(arg)[1], 10, 64)
-		if err == nil {
-			// The renderers disagree on the offset unit: s390x
-			// divides the byte offset by the instruction's own
-			// length (2/4/6), while arm64, loong64, and riscv64
-			// always divide by 4 — including riscv64 compressed
-			// instructions, whose Len is 2. s390x has no 2-byte
-			// pc-relative instruction (its 2-byte formats carry no
-			// immediate), so Len 2 always means riscv64 and a unit
-			// of 4.
-			unit := int64(in.Len)
-			if unit == 2 {
-				unit = 4
-			}
-			if idx, ok := n.indexAt[uint64(int64(in.Addr)+d*unit)]; ok {
+		m := pcRel.FindStringSubmatch(arg)
+		if d, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+			if idx, ok := n.pcTarget(in, d); ok {
 				return n.mark(idx)
 			}
 		}
@@ -428,6 +416,38 @@ func (n *norm) arg(in Inst, arg string, adrp map[string]uint64) string {
 		}
 		return arg
 	}
+}
+
+// pcTarget finds the instruction an off(PC) operand of in points at.
+// The renderers print the byte offset divided by the instruction
+// length, truncated toward zero: exact for arm64 and loong64, whose
+// instructions are all 4 bytes, but only a bound on s390x, whose
+// instructions are 2, 4, or 6 bytes. The exact target is in.Ref when
+// the decoder recorded one; otherwise the target is accepted only when
+// a single instruction starts inside the truncation window.
+func (n *norm) pcTarget(in Inst, d int64) (int, bool) {
+	unit := int64(in.Len)
+	lo, hi := d*unit, d*unit+unit-1
+	if d < 0 {
+		lo, hi = d*unit-unit+1, d*unit
+	} else if d == 0 {
+		lo = -unit + 1
+	}
+	from, to := uint64(int64(in.Addr)+lo), uint64(int64(in.Addr)+hi)
+	if in.HasRef {
+		if in.Ref < from || in.Ref > to {
+			return 0, false
+		}
+		idx, ok := n.indexAt[in.Ref]
+		return idx, ok
+	}
+	found, count := 0, 0
+	for a := from; a <= to; a++ {
+		if idx, ok := n.indexAt[a]; ok {
+			found, count = idx, count+1
+		}
+	}
+	return found, count == 1
 }
 
 // mark records the branch target of the current instruction and

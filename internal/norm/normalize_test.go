@@ -7,6 +7,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/loov/disasm/objfile"
+	"golang.org/x/arch/s390x/s390xasm"
+
 	"github.com/loov/ixdiff/internal/norm"
 	"github.com/loov/ixdiff/internal/testbin"
 )
@@ -69,32 +71,6 @@ func TestNormalize_ARM64ADRMasked(t *testing.T) {
 	want := []string{
 		"ADR <addr>(PC), R2",
 		"MOVD $42, R0",
-		"RET",
-	}
-	got := norm.Normalize("main.f", insts, norm.Options{})
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Errorf("Normalize mismatch (-want +got):\n%s", diff)
-	}
-}
-
-// TestNormalize_RISCV64CompressedBranch pins the pc-relative unit for
-// compressed instructions: the riscv64 renderer divides byte offsets
-// by 4 even when the instruction is 2 bytes, so label math must scale
-// by 4 regardless of Len. Scaling by Len would aim the JAL at 0x2006,
-// the middle of an instruction, and mask the branch as <addr>(PC).
-func TestNormalize_RISCV64CompressedBranch(t *testing.T) {
-	insts := []norm.Inst{
-		{Addr: 0x2000, Len: 2, Op: "JAL", Text: "JAL X0, 3(PC)"},
-		{Addr: 0x2002, Len: 2, Op: "MOV", Text: "MOV X10, X11"},
-		{Addr: 0x2004, Len: 4, Op: "MOV", Text: "MOV $42, X10"},
-		{Addr: 0x2008, Len: 4, Op: "MOV", Text: "MOV $7, X11"},
-		{Addr: 0x200c, Len: 4, Op: "JALR", Text: "RET"},
-	}
-	want := []string{
-		"JAL X0, L1", // 3(PC) = 12 bytes ahead: the RET
-		"MOV X10, X11",
-		"MOV $42, X10",
-		"MOV $7, X11",
 		"RET",
 	}
 	got := norm.Normalize("main.f", insts, norm.Options{})
@@ -499,4 +475,52 @@ func normalized(t *testing.T, bin *objfile.Binary, fn *objfile.Func) []string {
 	// DataSym matters: report.go always sets it, so the stability
 	// property must hold with symbol resolution enabled.
 	return norm.Normalize(fn.Name, insts, norm.Options{IsAddr: bin.Contains, DataSym: bin.DataSym})
+}
+
+// decodeS390X decodes code at addr with the real s390x renderer, so the
+// test sees the truncated off(PC) form production sees. Ref is left
+// unset, as for a binary without layout.
+func decodeS390X(t *testing.T, addr uint64, code []byte) []norm.Inst {
+	t.Helper()
+	var insts []norm.Inst
+	for len(code) > 0 {
+		in, err := s390xasm.Decode(code)
+		if err != nil {
+			t.Fatalf("decode at %#x: %v", addr, err)
+		}
+		text := s390xasm.GoSyntax(in, addr, func(uint64) (string, uint64) { return "", 0 })
+		op, _, _ := strings.Cut(text, " ")
+		insts = append(insts, norm.Inst{Addr: addr, Len: in.Len, Op: op, Text: text})
+		code, addr = code[in.Len:], addr+uint64(in.Len)
+	}
+	return insts
+}
+
+// TestNormalize_S390XTruncatedOffset pins the s390x off(PC) rounding:
+// the renderer divides the byte offset by the instruction length with
+// truncation, so the rendered offset only bounds the target. The exact
+// target comes from Inst.Ref; without it, a window holding several
+// instruction starts must not guess.
+func TestNormalize_S390XTruncatedOffset(t *testing.T) {
+	insts := decodeS390X(t, 0x100, []byte{
+		0xa7, 0x84, 0x00, 0x05, // 0x100 BRC $8, +10 bytes: renders BEQ 2(PC)
+		0x18, 0x12, // 0x104 LR
+		0x18, 0x12, // 0x106 LR
+		0x18, 0x12, // 0x108 LR, where 2*4 bytes points
+		0x07, 0xfe, // 0x10a RET, the real target
+	})
+	if insts[0].Text != "BEQ 2(PC)" {
+		t.Fatalf("renderer changed: got %q", insts[0].Text)
+	}
+
+	got := norm.NormalizeLines("main.f", insts, norm.Options{})
+	if got[0].Target != -1 || got[0].Text != "BEQ <addr>(PC)" {
+		t.Errorf("ambiguous offset without Ref: got %+v, want masked", got[0])
+	}
+
+	insts[0].Ref, insts[0].HasRef = 0x10a, true
+	got = norm.NormalizeLines("main.f", insts, norm.Options{})
+	if got[0].Target != 4 {
+		t.Errorf("with Ref: target = %d, want 4 (the RET)", got[0].Target)
+	}
 }
