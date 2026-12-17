@@ -187,10 +187,15 @@ func relocOnlyARM64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			return false
 		}
 
-		// Any non-ADRP instruction naming a page register in its
-		// destination field invalidates it. Stores name a source
-		// there; over-clearing only costs precision.
-		tracked &^= 1 << (o & 0x1F)
+		if rd := o & 0x1F; tracked&(1<<rd) != 0 {
+			writes, known := arm64WritesRt(o)
+			if !known {
+				return false
+			}
+			if writes {
+				tracked &^= 1 << rd
+			}
+		}
 	}
 	// A trailing partial word must match exactly.
 	for i := n; i < len(oldCode); i++ {
@@ -199,6 +204,50 @@ func relocOnlyARM64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 		}
 	}
 	return true
+}
+
+// arm64WritesRt reports whether the full path stops resolving the
+// register in bits 4:0 of word: it does so exactly when the
+// instruction renders that register as its destination operand. Bits
+// 4:0 also hold store sources, branch operands and immediates, which
+// leave the register tracked; clearing it there would let a later
+// identical access skip the data check. known is false for encodings
+// not classified here, and the caller then gives up.
+func arm64WritesRt(word uint32) (writes, known bool) {
+	switch {
+	case word&armBMask == armB, word&armBMask == armBL,
+		word&0x7E000000 == 0x34000000, // CBZ/CBNZ
+		word&0x7E000000 == 0x36000000, // TBZ/TBNZ
+		word&0xFF000010 == 0x54000000, // B.cond
+		word&0xFF000000 == 0xD4000000, // SVC, BRK and other exceptions
+		word&0xFE000000 == 0xD6000000: // BR, BLR, RET
+		return false, true
+	case word&0x1C000000 == 0x10000000:
+		// Data processing (immediate): ADR, ADD, logical, MOV
+		// wide, bitfield and extract all write Rd.
+		return true, true
+	case word&0x0E000000 == 0x0A000000:
+		// Data processing (register) writes Rd, except the
+		// flag-setting groups (ADC/SBC/RMIF/SETF and CCMP/CCMN),
+		// left unclassified.
+		g := word & 0x1FE00000
+		return true, g != 0x1A000000 && g != 0x1A400000
+	case word&armLdStMask == armLdSt:
+		size, opc := word>>30, word>>22&3
+		switch {
+		case word&armSIMD != 0, opc == 0:
+			return false, true // FP/SIMD register or store
+		case size == 3 && opc >= 2, size == 2 && opc == 3:
+			return false, false // PRFM or unallocated
+		}
+		return true, true
+	case word&0x3B000000 == 0x18000000: // load register (literal)
+		if word&armSIMD != 0 {
+			return false, true
+		}
+		return true, word>>30 != 3 // PRFM (literal) unclassified
+	}
+	return false, false
 }
 
 // riscv64 instruction encodings, per the RISC-V ISA manual. The opcode
@@ -304,11 +353,15 @@ func relocOnlyRISCV64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			return false
 		}
 
-		// Any instruction naming a page register in the rd field
-		// invalidates it. Stores and branches keep immediate bits
-		// there; clearing on those is spurious but only costs
-		// precision.
-		tracked &^= 1 << (o >> 7 & 0x1F)
+		if rd := o >> 7 & 0x1F; tracked&(1<<rd) != 0 {
+			writes, known := rvWritesRd(o)
+			if !known {
+				return false
+			}
+			if writes {
+				tracked &^= 1 << rd
+			}
+		}
 	}
 	// A trailing partial word must match exactly.
 	for i := n; i < len(oldCode); i++ {
@@ -317,6 +370,22 @@ func relocOnlyRISCV64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 		}
 	}
 	return true
+}
+
+// rvWritesRd reports whether the full path stops resolving the
+// register in bits 11:7 of word, which it does when the instruction
+// renders it as its destination; see arm64WritesRt. Stores and
+// branches keep immediate bits there, and floating-point instructions
+// an FP register.
+func rvWritesRd(word uint32) (writes, known bool) {
+	switch word & rvOpMask {
+	case rvStore, 0x27, 0x63, // store, FP store, branch
+		0x07, 0x43, 0x47, 0x4B, 0x4F: // FP load, fused multiply-add
+		return false, true
+	case rvLoad, rvAUIPC, 0x13, 0x1B, 0x33, 0x37, 0x3B: // OP-IMM(-32), OP(-32), LUI
+		return true, true
+	}
+	return false, false
 }
 
 // auipcTarget computes the address produced by an AUIPC word at pc:
@@ -468,10 +537,15 @@ func relocOnlyLoong64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			return false
 		}
 
-		// Any non-PCALAU12I instruction naming a page register in
-		// its rd field invalidates it. Stores name a source there;
-		// over-clearing only costs precision.
-		tracked &^= 1 << (o & 0x1F)
+		if rd := o & 0x1F; tracked&(1<<rd) != 0 {
+			writes, known := loongWritesRd(o)
+			if !known {
+				return false
+			}
+			if writes {
+				tracked &^= 1 << rd
+			}
+		}
 	}
 	// A trailing partial word must match exactly.
 	for i := n; i < len(oldCode); i++ {
@@ -480,6 +554,30 @@ func relocOnlyLoong64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 		}
 	}
 	return true
+}
+
+// loongWritesRd reports whether the full path stops resolving the
+// register in bits 4:0 of word, which it does when the instruction
+// renders it as its destination; see arm64WritesRt. Stores and
+// conditional branches read rd, and B/BL keep offset bits there.
+func loongWritesRd(word uint32) (writes, known bool) {
+	switch op := word >> 26; {
+	case op >= 0x10 && op <= 0x12, // BEQZ, BNEZ, BCEQZ/BCNEZ
+		op >= 0x14 && op <= 0x1B: // B, BL, BEQ..BGEU
+		return false, true
+	case word&loongLdStMask == loongLdSt:
+		switch word >> 22 & 0xF {
+		case 0, 1, 2, 3, 8, 9, 10: // ld.*
+			return true, true
+		case 11: // preld
+			return false, false
+		}
+		return false, true // st.*, fld.*, fst.*
+	case word>>22 >= 0x008 && word>>22 <= 0x00F, // SLTI..XORI
+		word>>25 >= 0x0A && word>>25 <= 0x0F: // LU12I.W..PCADDU18I
+		return true, true
+	}
+	return false, false
 }
 
 // pcalaTarget computes the page address produced by a PCALAU12I word
