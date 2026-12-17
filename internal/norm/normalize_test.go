@@ -670,3 +670,14 @@ func TestNormalize_UnparsablePairs(t *testing.T) {
 		})
 	}
 }
+
+func TestTargets(t *testing.T) {
+	lines := []norm.Line{{Target: 3}, {Target: -1}, {Target: 1}, {Target: 3}}
+	if diff := cmp.Diff([]int{1, 3}, norm.Targets(lines)); diff != "" {
+		t.Errorf("Targets mismatch (-want +got):\n%s", diff)
+	}
+	label := norm.TargetOrderLabels(lines)
+	if got := label(1) + " " + label(3); got != "L1 L2" {
+		t.Errorf("labels = %q, want L1 L2", got)
+	}
+}

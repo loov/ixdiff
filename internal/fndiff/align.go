@@ -20,12 +20,14 @@ func AlignLabels(old, new []norm.Line) (oldLines, newLines []string) {
 	masked := func(int) string { return "L?" }
 	align := Diff(norm.Render(old, masked), norm.Render(new, masked))
 
-	// oldToNew maps aligned instruction indices via the equal lines.
-	oldToNew := make(map[int]int)
+	// oldToNew maps aligned instruction indices via the equal lines;
+	// -1 marks an old instruction with no counterpart.
+	oldToNew := make([]int, len(old))
 	oi, ni := 0, 0
 	for _, e := range align {
 		switch e.Op {
 		case OpDelete:
+			oldToNew[oi] = -1
 			oi++
 		case OpInsert:
 			ni++
@@ -38,47 +40,18 @@ func AlignLabels(old, new []norm.Line) (oldLines, newLines []string) {
 	// New-side targets are numbered in address order; old-side targets
 	// inherit the number of the new target they align to, and the rest
 	// continue the numbering in old order.
-	newNumber := targetNumbers(new, 0)
-	next := len(newNumber)
+	newTargets := norm.Targets(new)
+	next := len(newTargets)
 	oldNumber := make(map[int]int)
-	for _, t := range sortedTargets(old) {
-		if nt, ok := oldToNew[t]; ok {
-			if num, ok := newNumber[nt]; ok {
-				oldNumber[t] = num
-				continue
-			}
+	for _, t := range norm.Targets(old) {
+		if i, ok := slices.BinarySearch(newTargets, oldToNew[t]); ok {
+			oldNumber[t] = i + 1
+			continue
 		}
 		next++
 		oldNumber[t] = next
 	}
 
-	label := func(number map[int]int) func(int) string {
-		return func(target int) string { return "L" + strconv.Itoa(number[target]) }
-	}
-	return norm.Render(old, label(oldNumber)), norm.Render(new, label(newNumber))
-}
-
-// sortedTargets returns the distinct branch targets of lines in
-// address order.
-func sortedTargets(lines []norm.Line) []int {
-	seen := map[int]bool{}
-	var targets []int
-	for _, l := range lines {
-		if l.Target >= 0 && !seen[l.Target] {
-			seen[l.Target] = true
-			targets = append(targets, l.Target)
-		}
-	}
-	slices.Sort(targets)
-	return targets
-}
-
-// targetNumbers numbers the distinct targets of lines starting at
-// base+1.
-func targetNumbers(lines []norm.Line, base int) map[int]int {
-	number := make(map[int]int)
-	for i, t := range sortedTargets(lines) {
-		number[t] = base + i + 1
-	}
-	return number
+	oldLabel := func(target int) string { return "L" + strconv.Itoa(oldNumber[target]) }
+	return norm.Render(old, oldLabel), norm.Render(new, norm.TargetOrderLabels(new))
 }

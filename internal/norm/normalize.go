@@ -217,26 +217,32 @@ func Render(lines []Line, labelOf func(int) string) []string {
 	return out
 }
 
-// TargetOrderLabels numbers the distinct branch targets of lines as
-// L1..Ln in instruction order. Numbering by target order rather than
-// instruction index keeps labels stable when non-target instructions
-// are inserted or removed.
-func TargetOrderLabels(lines []Line) func(int) string {
+// Targets returns the distinct branch targets of lines in instruction
+// order.
+func Targets(lines []Line) []int {
 	var targets []int
-	seen := map[int]bool{}
 	for _, l := range lines {
-		if l.Target >= 0 && !seen[l.Target] {
-			seen[l.Target] = true
+		if l.Target >= 0 {
 			targets = append(targets, l.Target)
 		}
 	}
 	slices.Sort(targets)
-	number := make(map[int]int, len(targets))
-	for i, t := range targets {
-		number[t] = i + 1
-	}
+	return slices.Compact(targets)
+}
+
+// TargetOrderLabels numbers the distinct branch targets of lines as
+// L1..Ln in instruction order. Numbering by target order rather than
+// instruction index keeps labels stable when non-target instructions
+// are inserted or removed. The returned function panics for an index
+// that is not a target of lines.
+func TargetOrderLabels(lines []Line) func(int) string {
+	targets := Targets(lines)
 	return func(target int) string {
-		return "L" + strconv.Itoa(number[target])
+		i, ok := slices.BinarySearch(targets, target)
+		if !ok {
+			panic("norm: label requested for non-target " + strconv.Itoa(target))
+		}
+		return "L" + strconv.Itoa(i+1)
 	}
 }
 
