@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/loov/ixdiff/internal/fndiff"
@@ -18,6 +20,7 @@ import (
 // instruction target, so its blocks are cut only after return, br,
 // br_table and unreachable, and --blocks gains little there.
 type block struct {
+	start int // index of the first instruction in the function
 	lines []string
 	addrs []uint64
 }
@@ -63,6 +66,9 @@ func splitBlocks(lines []string, addrs []uint64, leaders, ends map[int]bool) []b
 		if leaders[i] {
 			flush()
 		}
+		if len(cur.lines) == 0 {
+			cur.start = i
+		}
 		cur.lines = append(cur.lines, line)
 		cur.addrs = append(cur.addrs, addrs[i])
 		if ends[i] {
@@ -93,69 +99,185 @@ type blockMove struct {
 	insts            int
 }
 
-// matchBlocks pairs identical blocks across the two sides in order.
-// It returns notes for blocks that moved, and the concatenated
-// leftovers of each side for a conventional diff.
-func matchBlocks(old, new []block) (moves []blockMove, restOld, restNew block) {
-	byContent := map[string][]int{}
-	for i, b := range old {
-		key := b.content()
-		byContent[key] = append(byContent[key], i)
+// blockGap holds the unmatched blocks between two blocks that kept
+// their place.
+type blockGap struct {
+	old, new []block
+}
+
+// matchBlocks pairs identical blocks across the two sides. Blocks on
+// a longest in-order run of identical blocks stay in place; match maps
+// each old block to its new index, or -1 when unmatched. A block that
+// left the run but has an identical unmatched counterpart moved; the
+// remaining blocks are returned per gap between in-place blocks.
+func matchBlocks(old, new []block) (match []int, moves []blockMove, gaps []blockGap) {
+	keys := func(bs []block) []string {
+		out := make([]string, len(bs))
+		for i, b := range bs {
+			out[i] = b.content()
+		}
+		return out
 	}
-	matched := make([]int, len(new)) // new index -> old index, -1 unmatched
-	usedOld := make([]bool, len(old))
-	for i, b := range new {
-		matched[i] = -1
-		key := b.content()
-		for _, oi := range byContent[key] {
-			if !usedOld[oi] {
-				usedOld[oi] = true
-				matched[i] = oi
-				break
+
+	// A minimal edit script over block contents is the in-order run;
+	// unlike pairing equal contents first-to-first, it keeps duplicate
+	// blocks in order. Its ties put deletions first, so of two swapped
+	// blocks the later one in new order moved.
+	type span struct{ old, new []int }
+	var spans []span
+	var cur span
+	match = make([]int, len(old))
+	oi, ni := 0, 0
+	for _, e := range fndiff.Diff(keys(old), keys(new)) {
+		switch e.Op {
+		case fndiff.OpDelete:
+			match[oi] = -1
+			cur.old = append(cur.old, oi)
+			oi++
+		case fndiff.OpInsert:
+			cur.new = append(cur.new, ni)
+			ni++
+		default:
+			match[oi] = ni
+			oi, ni = oi+1, ni+1
+			if len(cur.old)+len(cur.new) > 0 {
+				spans = append(spans, cur)
+				cur = span{}
+			}
+		}
+	}
+	if len(cur.old)+len(cur.new) > 0 {
+		spans = append(spans, cur)
+	}
+
+	deleted := map[string][]int{}
+	for _, s := range spans {
+		for _, i := range s.old {
+			key := old[i].content()
+			deleted[key] = append(deleted[key], i)
+		}
+	}
+	moved := make([]bool, len(new))
+	for _, s := range spans {
+		for _, j := range s.new {
+			key := new[j].content()
+			c := deleted[key]
+			if len(c) == 0 {
+				continue
+			}
+			deleted[key] = c[1:]
+			match[c[0]], moved[j] = j, true
+			moves = append(moves, blockMove{
+				oldAddr: old[c[0]].addrs[0],
+				newAddr: new[j].addrs[0],
+				insts:   len(new[j].lines),
+			})
+		}
+	}
+
+	for _, s := range spans {
+		var g blockGap
+		for _, i := range s.old {
+			if match[i] < 0 {
+				g.old = append(g.old, old[i])
+			}
+		}
+		for _, j := range s.new {
+			if !moved[j] {
+				g.new = append(g.new, new[j])
+			}
+		}
+		if len(g.old)+len(g.new) > 0 {
+			gaps = append(gaps, g)
+		}
+	}
+	return match, moves, gaps
+}
+
+// joinBlocks concatenates blocks, returning their lines, addresses and
+// instruction indices.
+func joinBlocks(bs []block) (lines []string, addrs []uint64, index []int) {
+	for _, b := range bs {
+		lines = append(lines, b.lines...)
+		addrs = append(addrs, b.addrs...)
+		for k := range b.lines {
+			index = append(index, b.start+k)
+		}
+	}
+	return lines, addrs, index
+}
+
+// diffBlocks block-matches two normalized functions.
+//
+// Branch labels are named only after matching: a linear alignment
+// cannot pair a block that moved, so branches to it would get a
+// different label on each side. Blocks are first matched with labels
+// masked; the matched blocks, and the equal lines of each gap, then
+// say which old instruction became which new one. Labels named from
+// that mapping are rendered and the blocks matched again.
+func diffBlocks(oldNL, newNL []norm.Line, oldInsts, newInsts []norm.Inst) ([]blockMove, []blockGap) {
+	oldLeaders, oldEnds, oldAddrs := targetSet(oldNL), blockEnds(oldNL, oldInsts), norm.Addrs(oldInsts)
+	newLeaders, newEnds, newAddrs := targetSet(newNL), blockEnds(newNL, newInsts), norm.Addrs(newInsts)
+	split := func(oldLines, newLines []string) ([]block, []block) {
+		return splitBlocks(oldLines, oldAddrs, oldLeaders, oldEnds),
+			splitBlocks(newLines, newAddrs, newLeaders, newEnds)
+	}
+
+	masked := func(int) string { return "L?" }
+	oldBlocks, newBlocks := split(norm.Render(oldNL, masked), norm.Render(newNL, masked))
+	match, _, gaps := matchBlocks(oldBlocks, newBlocks)
+
+	oldToNew := make([]int, len(oldNL))
+	for i := range oldToNew {
+		oldToNew[i] = -1
+	}
+	for i, j := range match {
+		if j < 0 {
+			continue
+		}
+		for k := range oldBlocks[i].lines {
+			oldToNew[oldBlocks[i].start+k] = newBlocks[j].start + k
+		}
+	}
+	for _, g := range gaps {
+		oldLines, _, oldIndex := joinBlocks(g.old)
+		newLines, _, newIndex := joinBlocks(g.new)
+		oi, ni := 0, 0
+		for _, e := range fndiff.Diff(oldLines, newLines) {
+			switch e.Op {
+			case fndiff.OpDelete:
+				oi++
+			case fndiff.OpInsert:
+				ni++
+			default:
+				oldToNew[oldIndex[oi]] = newIndex[ni]
+				oi, ni = oi+1, ni+1
 			}
 		}
 	}
 
-	// The longest run of matched pairs in ascending old order stays in
-	// place; every other matched pair moved. A greedy scan would
-	// instead blame every block after one that moved to the front.
-	// The run is searched from the end so ties keep the blocks earliest
-	// in new order: of two swapped blocks, the later one moved.
-	var pairedNew, pairedOld []int
-	for i, oi := range matched {
-		if oi < 0 {
-			restNew.lines = append(restNew.lines, new[i].lines...)
-			restNew.addrs = append(restNew.addrs, new[i].addrs...)
+	_, moves, gaps := matchBlocks(split(renderLabels(oldNL, newNL, oldToNew)))
+	return moves, gaps
+}
+
+// renderLabels renders both sides with matching labels for targets
+// paired by oldToNew. New-side targets are numbered in instruction
+// order; an old target takes the number of the new target it maps to,
+// and the rest continue the numbering in old order.
+func renderLabels(oldNL, newNL []norm.Line, oldToNew []int) (oldLines, newLines []string) {
+	newTargets := norm.Targets(newNL)
+	next := len(newTargets)
+	number := map[int]int{}
+	for _, t := range norm.Targets(oldNL) {
+		if i, ok := slices.BinarySearch(newTargets, oldToNew[t]); ok {
+			number[t] = i + 1
 			continue
 		}
-		pairedNew = append(pairedNew, i)
-		pairedOld = append(pairedOld, oi)
+		next++
+		number[t] = next
 	}
-	n := len(pairedOld)
-	reversed := make([]int, n)
-	for k, oi := range pairedOld {
-		reversed[n-1-k] = -oi
-	}
-	inPlace := make([]bool, n)
-	for _, k := range fndiff.LongestIncreasing(reversed) {
-		inPlace[n-1-k] = true
-	}
-	for k, i := range pairedNew {
-		if !inPlace[k] {
-			moves = append(moves, blockMove{
-				oldAddr: old[pairedOld[k]].addrs[0],
-				newAddr: new[i].addrs[0],
-				insts:   len(new[i].lines),
-			})
-		}
-	}
-	for i, b := range old {
-		if !usedOld[i] {
-			restOld.lines = append(restOld.lines, b.lines...)
-			restOld.addrs = append(restOld.addrs, b.addrs...)
-		}
-	}
-	return moves, restOld, restNew
+	oldLabel := func(t int) string { return "L" + strconv.Itoa(number[t]) }
+	return norm.Render(oldNL, oldLabel), norm.Render(newNL, norm.TargetOrderLabels(newNL))
 }
 
 // writeFuncBlocks prints a block-matched diff of a changed function:
@@ -189,27 +311,26 @@ func (c *cmdDiff) writeFuncBlocks(w io.Writer, p ixdiff.Pair) error {
 	}
 	oldNL := norm.NormalizeLines(oldF.Name, oldInsts, opts.For(old))
 	newNL := norm.NormalizeLines(newF.Name, newInsts, opts.For(new))
-	oldLines, newLines := fndiff.AlignLabels(oldNL, newNL)
-
-	oldBlocks := splitBlocks(oldLines, norm.Addrs(oldInsts), targetSet(oldNL), blockEnds(oldNL, oldInsts))
-	newBlocks := splitBlocks(newLines, norm.Addrs(newInsts), targetSet(newNL), blockEnds(newNL, newInsts))
-	moves, restOld, restNew := matchBlocks(oldBlocks, newBlocks)
+	moves, gaps := diffBlocks(oldNL, newNL, oldInsts, newInsts)
 
 	writeDiffHeader(w, p)
 	for _, m := range moves {
 		fmt.Fprintf(w, "block of %d unchanged insts moved: %x -> %x\n", m.insts, m.oldAddr, m.newAddr)
 	}
-	if len(restOld.lines) == 0 && len(restNew.lines) == 0 {
-		if len(moves) == 0 {
-			fmt.Fprintf(w, "all blocks match\n")
-		}
-		return nil
+	if len(gaps) == 0 && len(moves) == 0 {
+		fmt.Fprintf(w, "all blocks match\n")
 	}
-	rest := resolveLines(fndiff.Diff(restOld.lines, restNew.lines), restOld.addrs, restNew.addrs)
-	if c.sideBy {
-		writeHunksSide(w, rest, c.pal)
-	} else {
-		writeHunks(w, rest, c.pal)
+	// Each gap is diffed on its own, so distant changes never pair up
+	// or share a hunk.
+	for _, g := range gaps {
+		oldLines, oldAddrs, _ := joinBlocks(g.old)
+		newLines, newAddrs, _ := joinBlocks(g.new)
+		rest := resolveLines(fndiff.Diff(oldLines, newLines), oldAddrs, newAddrs)
+		if c.sideBy {
+			writeHunksSide(w, rest, c.pal)
+		} else {
+			writeHunks(w, rest, c.pal)
+		}
 	}
 	return nil
 }
