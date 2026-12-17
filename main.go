@@ -66,6 +66,9 @@ func version() string {
 	return v
 }
 
+// defaultTop is the default --top.
+const defaultTop = 100
+
 // cmdDiff compares two binaries and reports their assembly differences.
 type cmdDiff struct {
 	fns     []string
@@ -114,7 +117,7 @@ func (c *cmdDiff) Setup(params clingy.Parameters) {
 		clingy.Repeated).([]string)
 	c.filters = params.Flag("filter", "limit the summary to functions containing this substring, ~regexp (repeatable)", []string(nil),
 		clingy.Repeated).([]string)
-	c.top = params.Flag("top", "number of functions to list in ranking tables", 100,
+	c.top = params.Flag("top", "number of functions to list in ranking tables", defaultTop,
 		clingy.Transform(strconv.Atoi)).(int)
 	c.sortBy = params.Flag("sort", "ranking order for tables: size, insts, spills, slots, or name", "size").(string)
 	c.states = params.Flag("state", "limit tables to functions in this state: changed, added, or removed (repeatable)", []string(nil),
@@ -174,10 +177,8 @@ func (c *cmdDiff) Execute(ctx context.Context) error {
 			return fmt.Errorf("unknown --state %q, expected changed, added, or removed", s)
 		}
 	}
-	if c.newArg == nil {
-		if flags := c.comparisonFlags(); len(flags) > 0 {
-			return fmt.Errorf("%s need two binaries, got only %q", strings.Join(flags, ", "), c.oldPath)
-		}
+	if err := c.checkFlags(); err != nil {
+		return err
 	}
 	var err error
 	if c.pal, err = resolvePalette(c.color); err != nil {
@@ -250,26 +251,65 @@ func (c *cmdDiff) Execute(ctx context.Context) error {
 	return nil
 }
 
-// comparisonFlags lists the set flags that only apply to a comparison
-// of two binaries, so single-binary mode can reject them instead of
-// silently ignoring them. An explicit --sort size is indistinguishable
-// from the default and passes.
-func (c *cmdDiff) comparisonFlags() []string {
-	var flags []string
-	add := func(set bool, name string) {
-		if set {
-			flags = append(flags, name)
+// checkFlags rejects set flags that the selected mode would silently
+// ignore: comparison flags with a single binary, table flags with
+// --fn, and text rendering flags with --json. A flag set to its
+// default, such as --sort size, is indistinguishable from an unset one
+// and passes.
+func (c *cmdDiff) checkFlags() error {
+	if c.newArg == nil {
+		if flags := c.setFlags("--filter", "--sort", "--state", "--mask-sp", "--json",
+			"--side-by-side", "--blocks", "--all", "--color"); len(flags) > 0 {
+			return fmt.Errorf("%s need two binaries, got only %q", strings.Join(flags, ", "), *c.oldArg)
 		}
 	}
-	add(len(c.filters) > 0, "--filter")
-	add(c.sortBy != "size", "--sort")
-	add(len(c.states) > 0, "--state")
-	add(c.maskSP, "--mask-sp")
-	add(c.json, "--json")
-	add(c.sideBy, "--side-by-side")
-	add(c.blocks, "--blocks")
-	add(c.all, "--all")
-	return flags
+	if len(c.fns) > 0 {
+		if flags := c.setFlags("--filter", "--top", "--sort", "--state", "--all"); len(flags) > 0 {
+			return fmt.Errorf("%s do not apply to --fn", strings.Join(flags, ", "))
+		}
+	}
+	if c.json {
+		if flags := c.setFlags("--side-by-side", "--blocks", "--color"); len(flags) > 0 {
+			return fmt.Errorf("%s do not apply to --json", strings.Join(flags, ", "))
+		}
+	}
+	return nil
+}
+
+// setFlags returns the names that were set to a non-default value.
+func (c *cmdDiff) setFlags(names ...string) []string {
+	var set []string
+	for _, name := range names {
+		var ok bool
+		switch name {
+		case "--filter":
+			ok = len(c.filters) > 0
+		case "--top":
+			ok = c.top != defaultTop
+		case "--sort":
+			ok = c.sortBy != "size"
+		case "--state":
+			ok = len(c.states) > 0
+		case "--mask-sp":
+			ok = c.maskSP
+		case "--json":
+			ok = c.json
+		case "--side-by-side":
+			ok = c.sideBy
+		case "--blocks":
+			ok = c.blocks
+		case "--all":
+			ok = c.all
+		case "--color":
+			ok = c.color != "auto"
+		default:
+			panic("setFlags: unknown flag " + name)
+		}
+		if ok {
+			set = append(set, name)
+		}
+	}
+	return set
 }
 
 // writeHeapProfile writes the heap profile to path after a collection,

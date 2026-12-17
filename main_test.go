@@ -5,6 +5,8 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -208,6 +210,81 @@ func TestCmdDiff_Execute_VersionAndPositionalArgs(t *testing.T) {
 		err := runErr(t, tt.args...)
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%q: err = %v, want %q", tt.args, err, tt.want)
+		}
+	}
+}
+
+// TestCmdDiff_CheckFlags_RejectsIgnoredFlags decides, for every flag and
+// mode, whether the flag is used or rejected; a flag missing from the
+// table fails the test, so a new flag must be decided here too.
+func TestCmdDiff_CheckFlags_RejectsIgnoredFlags(t *testing.T) {
+	modes := []struct {
+		name string
+		args []string
+	}{
+		{"single", []string{"a"}},
+		{"single --fn", []string{"--fn", "x", "a"}},
+		{"two", []string{"a", "b"}},
+		{"two --fn", []string{"--fn", "x", "a", "b"}},
+		{"two --json", []string{"--json", "a", "b"}},
+	}
+	const A, R = false, true // accepted, rejected
+	type row struct {
+		args   []string
+		reject [5]bool // indexed like modes
+	}
+	flags := []row{
+		{[]string{"--fn", "y"}, [5]bool{A, A, A, A, A}},
+		{[]string{"--filter", "x"}, [5]bool{R, R, A, R, A}},
+		{[]string{"--top", "5"}, [5]bool{A, R, A, R, A}},
+		{[]string{"--sort", "name"}, [5]bool{R, R, A, R, A}},
+		{[]string{"--state", "added"}, [5]bool{R, R, A, R, A}},
+		{[]string{"--mask-sp"}, [5]bool{R, R, A, A, A}},
+		{[]string{"--json"}, [5]bool{R, R, A, A, A}},
+		{[]string{"--side-by-side"}, [5]bool{R, R, A, A, R}},
+		{[]string{"--blocks"}, [5]bool{R, R, A, A, R}},
+		{[]string{"--all"}, [5]bool{R, R, A, R, A}},
+		{[]string{"--color", "always"}, [5]bool{R, R, A, A, R}},
+		{[]string{"--version"}, [5]bool{A, A, A, A, A}},
+		{[]string{"--cpuprofile", "cpu.out"}, [5]bool{A, A, A, A, A}},
+		{[]string{"--memprofile", "mem.out"}, [5]bool{A, A, A, A, A}},
+	}
+
+	var help strings.Builder
+	_, err := clingy.Environment{
+		Name:   "ixdiff",
+		Root:   new(cmdDiff),
+		Args:   []string{"-h", "--advanced"},
+		Stdout: &help,
+		Stderr: new(strings.Builder),
+	}.Run(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`(?m)^\s+(?:-\w, )?(--[\w-]+)`).FindAllStringSubmatch(help.String(), -1) {
+		name := m[1]
+		if name == "--help" || name == "--advanced" {
+			continue
+		}
+		if !slices.ContainsFunc(flags, func(f row) bool { return f.args[0] == name }) {
+			t.Errorf("flag %s has no row in the table", name)
+		}
+	}
+
+	for _, f := range flags {
+		for i, m := range modes {
+			args := append(slices.Clone(f.args), m.args...)
+			c, err := parse(t, args...)
+			if err != nil || c == nil {
+				t.Fatalf("parse %q: %v", args, err)
+			}
+			err = c.checkFlags()
+			switch {
+			case f.reject[i] && (err == nil || !strings.Contains(err.Error(), f.args[0])):
+				t.Errorf("%q: err = %v, want a rejection naming %s", args, err, f.args[0])
+			case !f.reject[i] && err != nil:
+				t.Errorf("%q: unexpected rejection: %v", args, err)
+			}
 		}
 	}
 }
