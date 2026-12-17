@@ -356,54 +356,63 @@ func filterPairs(pairs []ixdiff.Pair, filters []string) ([]ixdiff.Pair, error) {
 	return kept, nil
 }
 
-// matchFuncs resolves a --fn value: an exact name wins, otherwise all
-// substring matches are returned. With no match at all the error
-// suggests the closest known names.
-func matchFuncs(pairs []ixdiff.Pair, name string) ([]ixdiff.Pair, error) {
-	var matches []ixdiff.Pair
-	for _, p := range pairs {
-		if p.Name == name {
-			return []ixdiff.Pair{p}, nil
+// matchFuncs resolves a --fn value against the pairs' names and, for
+// renamed functions, their old names.
+func matchFuncs(pairs []ixdiff.Pair, query string) ([]ixdiff.Pair, error) {
+	return matchNames(pairs, query, func(p ixdiff.Pair) []string {
+		if p.RenamedFrom != "" {
+			return []string{p.Name, p.RenamedFrom}
 		}
-		if strings.Contains(p.Name, name) {
-			matches = append(matches, p)
+		return []string{p.Name}
+	})
+}
+
+// matchNames resolves a --fn value: an item with an exact name wins,
+// otherwise every item with a name containing query is returned. With
+// no match at all the error suggests the closest known names.
+func matchNames[T any](items []T, query string, names func(T) []string) ([]T, error) {
+	var matches []T
+	var all []string
+	for _, item := range items {
+		ns := names(item)
+		if slices.Contains(ns, query) {
+			return []T{item}, nil
 		}
+		if slices.ContainsFunc(ns, func(n string) bool { return strings.Contains(n, query) }) {
+			matches = append(matches, item)
+		}
+		all = append(all, ns...)
 	}
 	if len(matches) == 0 {
-		if close := closestNames(pairs, name, 3); len(close) > 0 {
-			return nil, fmt.Errorf("function %q not found in either binary, did you mean: %s",
-				name, strings.Join(close, ", "))
+		if near := closestNames(all, query, 3); len(near) > 0 {
+			return nil, fmt.Errorf("function %q not found, did you mean: %s", query, strings.Join(near, ", "))
 		}
-		return nil, fmt.Errorf("function %q not found in either binary", name)
+		return nil, fmt.Errorf("function %q not found", query)
 	}
 	return matches, nil
 }
 
-// closestNames returns up to n function names nearest to name by
-// Levenshtein distance, ignoring names that differ in more than half
-// their length.
-func closestNames(pairs []ixdiff.Pair, name string, n int) []string {
+// closestNames returns up to n of names nearest to name by Levenshtein
+// distance, ignoring names that differ in more than half their length.
+func closestNames(names []string, name string, n int) []string {
 	type scored struct {
 		name string
 		dist int
 	}
 	var candidates []scored
-	for _, p := range pairs {
-		if d := levenshtein(name, p.Name); d <= max(len(name), len(p.Name))/2 {
-			candidates = append(candidates, scored{p.Name, d})
+	for _, c := range names {
+		if d := levenshtein(name, c); d <= max(len(name), len(c))/2 {
+			candidates = append(candidates, scored{c, d})
 		}
 	}
 	slices.SortFunc(candidates, func(a, b scored) int {
-		if a.dist != b.dist {
-			return a.dist - b.dist
-		}
-		return cmp.Compare(a.name, b.name)
+		return cmp.Or(cmp.Compare(a.dist, b.dist), cmp.Compare(a.name, b.name))
 	})
-	names := make([]string, 0, n)
+	nearest := make([]string, 0, n)
 	for _, c := range candidates[:min(n, len(candidates))] {
-		names = append(names, c.name)
+		nearest = append(nearest, c.name)
 	}
-	return names
+	return nearest
 }
 
 // levenshtein returns the edit distance between a and b using a

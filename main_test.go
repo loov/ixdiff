@@ -12,6 +12,7 @@ import (
 	"github.com/zeebo/clingy"
 
 	"github.com/loov/ixdiff/internal/testbin"
+	"github.com/loov/ixdiff/ixdiff"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files")
@@ -142,5 +143,22 @@ func TestPipeline_BlocksShowRelocationNote(t *testing.T) {
 		if !strings.Contains(out, "bytes differ only by relocation") {
 			t.Errorf("%v: want the relocation note for main.main:\n%s", args, out)
 		}
+	}
+}
+
+func TestMatchFuncs_FindsRenamedFunctionsByOldName(t *testing.T) {
+	pairs := []ixdiff.Pair{
+		{Name: "pkg.fresh", RenamedFrom: "pkg.stale"},
+		{Name: "main.main"},
+	}
+	for _, query := range []string{"pkg.stale", "stal"} {
+		got, err := matchFuncs(pairs, query)
+		if err != nil || len(got) != 1 || got[0].Name != "pkg.fresh" {
+			t.Errorf("matchFuncs(%q) = %v, %v; want pkg.fresh", query, got, err)
+		}
+	}
+	_, err := matchFuncs(pairs, "pkg.stalk")
+	if err == nil || !strings.Contains(err.Error(), "pkg.stale") {
+		t.Errorf("matchFuncs(pkg.stalk) err = %v, want a pkg.stale suggestion", err)
 	}
 }

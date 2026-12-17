@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 
 	"github.com/loov/ixdiff/ixdiff"
 )
@@ -100,7 +99,7 @@ func writeFuncListings(w io.Writer, bin *ixdiff.Binary, names []string) error {
 		if i > 0 {
 			fmt.Fprintln(w)
 		}
-		matches, err := matchNames(funcs, name)
+		matches, err := matchFuncNames(funcs, name)
 		if err != nil {
 			return err
 		}
@@ -124,26 +123,8 @@ func writeFuncListings(w io.Writer, bin *ixdiff.Binary, names []string) error {
 	return nil
 }
 
-// matchNames is matchFuncs over the functions of one binary.
-func matchNames(funcs []*ixdiff.Func, name string) ([]*ixdiff.Func, error) {
-	var matches []*ixdiff.Func
-	for _, f := range funcs {
-		if f.Name == name {
-			return []*ixdiff.Func{f}, nil
-		}
-		if strings.Contains(f.Name, name) {
-			matches = append(matches, f)
-		}
-	}
-	if len(matches) == 0 {
-		pairs := make([]ixdiff.Pair, len(funcs))
-		for i, f := range funcs {
-			pairs[i].Name = f.Name
-		}
-		if close := closestNames(pairs, name, 3); len(close) > 0 {
-			return nil, fmt.Errorf("function %q not found, did you mean: %s", name, strings.Join(close, ", "))
-		}
-		return nil, fmt.Errorf("function %q not found", name)
-	}
-	return matches, nil
+// matchFuncNames resolves a --fn value against the functions of one
+// binary.
+func matchFuncNames(funcs []*ixdiff.Func, query string) ([]*ixdiff.Func, error) {
+	return matchNames(funcs, query, func(f *ixdiff.Func) []string { return []string{f.Name} })
 }
