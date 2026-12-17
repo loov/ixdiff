@@ -7,19 +7,45 @@ import (
 	"github.com/loov/disasm/objfile"
 )
 
-// closureNum matches compiler-generated numbered suffixes whose
-// numbers shift when unrelated closures are added or removed.
-var closureNum = regexp.MustCompile(`\.(func|gowrap|deferwrap)\d+`)
+// renumbered matches the compiler-generated numbers that shift when
+// unrelated closures are added or removed: closures (F.func1), nested
+// closures (F.func1.2), go and defer wrappers, and range-over-func
+// loop bodies (F-range1).
+var renumbered = regexp.MustCompile(`(\.func|\.gowrap|\.deferwrap|-range|\.)\d+\b`)
 
 // canonicalName strips the parts of a symbol name that the compiler
 // renumbers or respecializes: closure numbering and generic type
 // arguments. Two symbols with equal canonical names are candidate
 // renames of each other.
 func canonicalName(name string) string {
-	if i := strings.IndexByte(name, '['); i >= 0 {
-		name = name[:i]
+	name = stripTypeArgs(name)
+	// Only the part after the package path is compiler-generated; path
+	// elements such as go1.21 must stay.
+	start := strings.LastIndexByte(name, '/') + 1
+	return name[:start] + renumbered.ReplaceAllString(name[start:], "$1")
+}
+
+// stripTypeArgs removes the bracketed type arguments of generic
+// symbols, keeping what follows them, as in
+// main.(*S[go.shape.int]).Has.func1. Brackets nest within shapes such
+// as go.shape.map[string][]int.
+func stripTypeArgs(name string) string {
+	if strings.IndexByte(name, '[') < 0 {
+		return name
 	}
-	return closureNum.ReplaceAllString(name, ".$1")
+	var b strings.Builder
+	depth := 0
+	for _, r := range name {
+		switch {
+		case r == '[':
+			depth++
+		case r == ']' && depth > 0:
+			depth--
+		case depth == 0:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // maxRenameCandidates bounds the body-similarity search; beyond this

@@ -10,12 +10,20 @@ func TestCanonicalName_StripsRenumberedParts(t *testing.T) {
 	tests := []struct {
 		name, want string
 	}{
+		// Names as emitted by the compiler (go tool nm).
 		{"main.f.func1", "main.f.func"},
 		{"main.f.func2", "main.f.func"},
-		{"main.f.func1.func3", "main.f.func.func"},
-		{"main.f.gowrap12", "main.f.gowrap"},
-		{"main.f.deferwrap1", "main.f.deferwrap"},
+		{"main.G.func1.1", "main.G.func."},
+		{"main.G.func1.2", "main.G.func."},
+		{"main.G-range1", "main.G-range"},
+		{"main.main.gowrap12", "main.main.gowrap"},
+		{"main.main.deferwrap1", "main.main.deferwrap"},
 		{"slices.Sort[go.shape.int]", "slices.Sort"},
+		{"main.(*S[go.shape.int]).Has", "main.(*S).Has"},
+		{"main.(*S[go.shape.int]).Has.func1", "main.(*S).Has.func"},
+		{"main.F[go.shape.[]int].func1", "main.F.func"},
+		{"main.F[go.shape.map[string][]int]", "main.F"},
+		{"example.com/go1.21/x.f", "example.com/go1.21/x.f"},
 		{"main.plain", "main.plain"},
 	}
 	for _, tt := range tests {
