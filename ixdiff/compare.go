@@ -138,7 +138,9 @@ type Options struct {
 	// MaskSP masks stack-pointer displacements. A frame size change
 	// shifts every stack offset in a function; masking keeps such a
 	// change to a single diff line at the cost of hiding genuine
-	// spill-slot changes.
+	// spill-slot changes. A same-size pair that differs only in stack-pointer
+	// displacements is then classified [RelocationOnly], with no spill
+	// or slot deltas.
 	MaskSP bool
 }
 

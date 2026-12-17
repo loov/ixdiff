@@ -10,9 +10,14 @@
 //
 // Typical use:
 //
-//	old, err := ixdiff.Open("app.v1")
-//	new, err := ixdiff.Open("app.v2")
-//	diff, err := ixdiff.Compare(old, new, nil)
+//	oldBin, err := ixdiff.Open("app.v1")
+//	if err != nil { ... }
+//	defer oldBin.Close()
+//	newBin, err := ixdiff.Open("app.v2")
+//	if err != nil { ... }
+//	defer newBin.Close()
+//	diff, err := ixdiff.Compare(oldBin, newBin, nil)
+//	if err != nil { ... }
 //	for _, p := range diff.Pairs() {
 //		if p.State == ixdiff.Changed {
 //			lines, err := diff.Lines(p)
@@ -214,7 +219,8 @@ func (f *Func) Text() ([]Inst, error) {
 
 // Ops disassembles the function and counts its instruction mnemonics.
 // BYTE pseudo-instructions (padding and undecodable bytes) are
-// excluded: they are not code.
+// excluded: they are not code. Every call decodes the function again;
+// [Func.Stats] computes Ops, Spills, and StackSlots from one decode.
 func (f *Func) Ops() (OpCount, error) {
 	insts, err := f.decode()
 	if err != nil {
@@ -227,7 +233,9 @@ func (f *Func) Ops() (OpCount, error) {
 // accesses move: register spills and reloads, but also stack-passed
 // call arguments and register saves, which use the same addressing.
 // Accesses made through a scratch register holding a stack address
-// are included. See countSpills.
+// are included; [github.com/loov/disasm/analysis.StackAccesses]
+// defines what counts.
+// Every call decodes the function again; see [Func.Stats].
 func (f *Func) Spills() (int, error) {
 	insts, err := f.decode()
 	if err != nil {
@@ -240,7 +248,8 @@ func (f *Func) Spills() (int, error) {
 // StackSlots disassembles the function and counts the 8-byte stack
 // slots its stack accesses touch. Unlike [Func.Spills] it measures
 // memory traffic, so pair/vector/scalar lowering conversions with the
-// same traffic count the same. See countSpills.
+// same traffic count the same. Every call decodes the function again;
+// see [Func.Stats].
 func (f *Func) StackSlots() (int, error) {
 	insts, err := f.decode()
 	if err != nil {

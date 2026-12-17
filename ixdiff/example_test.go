@@ -10,18 +10,18 @@ import (
 // Example compares two builds of a program and prints which functions
 // changed and by how much.
 func Example() {
-	old, err := ixdiff.Open("app.v1")
+	oldBin, err := ixdiff.Open("app.v1")
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer old.Close()
-	new, err := ixdiff.Open("app.v2")
+	defer oldBin.Close()
+	newBin, err := ixdiff.Open("app.v2")
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer new.Close()
+	defer newBin.Close()
 
-	diff, err := ixdiff.Compare(old, new, nil)
+	diff, err := ixdiff.Compare(oldBin, newBin, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
