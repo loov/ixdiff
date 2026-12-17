@@ -282,9 +282,10 @@ const (
 // Anything else — including any other use of an AUIPC-based register,
 // whose address semantics this fast path cannot follow — fails,
 // leaving the decision to full analysis. The walk assumes 4-byte
-// instructions; Go does not emit the compressed extension, and a
-// misparse can only produce a spurious false, never a wrong true,
-// because differing compressed words fail the acceptable-field checks.
+// instructions and fails at the first compressed one (low bits not
+// 0b11), as found in C code built for rv64gc: after it the 4-byte grid
+// no longer matches the instructions, and identical words could hide
+// a call the full path resolves per side.
 func relocOnlyRISCV64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 	oldSym, newSym SymLookup, oldData, newData DataLookup) bool {
 	// tracked marks registers holding an AUIPC-derived address;
@@ -297,6 +298,9 @@ func relocOnlyRISCV64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 		o := binary.LittleEndian.Uint32(oldCode[i:])
 		w := binary.LittleEndian.Uint32(newCode[i:])
 		rs1 := o >> 15 & 0x1F
+		if o&3 != 3 || w&3 != 3 {
+			return false // compressed instruction
+		}
 
 		switch {
 		case o&rvOpMask == rvAUIPC && w&rvOpMask == rvAUIPC && o&rvRdMask == w&rvRdMask:
@@ -363,13 +367,8 @@ func relocOnlyRISCV64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			}
 		}
 	}
-	// A trailing partial word must match exactly.
-	for i := n; i < len(oldCode); i++ {
-		if oldCode[i] != newCode[i] {
-			return false
-		}
-	}
-	return true
+	// A trailing halfword is a compressed instruction.
+	return n == len(oldCode)
 }
 
 // rvWritesRd reports whether the full path stops resolving the

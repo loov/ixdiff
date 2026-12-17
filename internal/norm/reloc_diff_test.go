@@ -286,6 +286,17 @@ func TestRelocOnly_AgreesWithFullPath(t *testing.T) {
 		add("riscv64 page register loaded through itself", "riscv64", code, code, same, sameNew, true)
 	}
 
+	// riscv64 compressed code: a 2-byte instruction shifts the 4-byte
+	// grid, so a JAL straddles two words and is never resolved.
+	{
+		u := uint32(0xFFE) // JAL X1 from offset 2 to f+0x1000
+		jal := 0x6F | 1<<7 | u>>20&1<<31 | u>>1&0x3FF<<21 | u>>11&1<<20 | u>>12&0xFF<<12
+		code := cat([]byte{0x01, 0x00}, le32(jal), []byte{0x01, 0x00, 0x82, 0x80})
+		add("riscv64 compressed code hides a retargeted call", "riscv64", code, code,
+			image{text: 0x10000, funcs: sym("t1", 0x11000, 0x100)},
+			image{text: 0x20000, funcs: sym("t2", 0x21000, 0x100)}, false)
+	}
+
 	// loong64: stores and branches name a source in rd.
 	{
 		o, n := pageData("pkg.a", "pkg.b")
