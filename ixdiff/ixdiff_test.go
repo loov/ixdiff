@@ -89,10 +89,37 @@ func TestBinary_OpenReportsLayout(t *testing.T) {
 	if got := bin.TextBytes(); got <= 0 {
 		t.Errorf("TextBytes = %d, want positive", got)
 	}
-	// Go inserts alignment padding between functions; the fixture is
-	// far too small for large inter-function gaps.
-	if pad := bin.Padding(); pad.Align <= 0 || pad.Large < 0 {
-		t.Errorf("Padding = %+v, want positive Align", pad)
+}
+
+// TestBinary_TextBytesAndPaddingCoverTheTextSpan checks that function
+// bytes and padding together account for the whole span from the first
+// function to the end of the last, including ABI wrappers that share
+// the name of the function they wrap.
+func TestBinary_TextBytesAndPaddingCoverTheTextSpan(t *testing.T) {
+	bin := open(t, base)
+	funcs := bin.Object().Funcs
+
+	names := map[string]bool{}
+	dups := 0
+	for _, f := range funcs {
+		if names[f.Name] {
+			dups++
+		}
+		names[f.Name] = true
+	}
+	if dups == 0 {
+		t.Fatal("fixture has no duplicate-named functions; test is vacuous")
+	}
+
+	var end uint64
+	for _, f := range funcs {
+		end = max(end, f.Addr+f.Size)
+	}
+	span := int64(end - funcs[0].Addr)
+	pad := bin.Padding()
+	if got := bin.TextBytes() + pad.Align + pad.Large; got != span {
+		t.Errorf("TextBytes %d + Padding %+v = %d, want text span %d",
+			bin.TextBytes(), pad, got, span)
 	}
 }
 

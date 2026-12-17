@@ -105,13 +105,13 @@ func (b *Binary) Func(name string) (*Func, bool) {
 	return f, ok
 }
 
-// TextBytes returns the total size of all functions in bytes.
+// TextBytes returns the number of bytes covered by functions. Every
+// function symbol counts, including ABI wrappers that [Binary.Funcs]
+// omits because they repeat a name; bytes covered by several symbols
+// (aliases) count once.
 func (b *Binary) TextBytes() int64 {
-	var total int64
-	for _, f := range b.Funcs() {
-		total += f.Size
-	}
-	return total
+	text, _ := b.layout()
+	return text
 }
 
 // Padding is the space between functions, split by gap size: Align
@@ -123,29 +123,37 @@ type Padding struct {
 }
 
 // Padding sums the gaps between the address-sorted functions of the
-// binary. Go compile archives have no memory layout, so their padding
-// is zero.
+// binary. Together with [Binary.TextBytes] it accounts for every byte
+// from the first function to the end of the last. Go compile archives
+// have no memory layout, so their padding is zero.
 func (b *Binary) Padding() Padding {
-	var p Padding
 	if b.obj.NoLayout {
-		return p
+		return Padding{}
 	}
-	end := uint64(0)
-	first := true
-	for _, f := range b.Funcs() {
-		if !first && f.Addr > end {
+	_, pad := b.layout()
+	return pad
+}
+
+// layout walks every function symbol in address order, including the
+// duplicate-named ones, and splits the text span into bytes covered by
+// functions and the gaps between them.
+func (b *Binary) layout() (text int64, pad Padding) {
+	var end uint64
+	for i, f := range b.obj.Funcs {
+		start := max(f.Addr, end)
+		if i > 0 && f.Addr > end {
 			if gap := int64(f.Addr - end); gap <= 64 {
-				p.Align += gap
+				pad.Align += gap
 			} else {
-				p.Large += gap
+				pad.Large += gap
 			}
 		}
-		first = false
-		if e := f.Addr + uint64(f.Size); e > end {
+		if e := f.Addr + f.Size; e > start {
+			text += int64(e - start)
 			end = e
 		}
 	}
-	return p
+	return text, pad
 }
 
 // Func is a single function inside a binary.
