@@ -317,3 +317,15 @@ func TestRunCLI_UsageGoesToStderrOnlyOnError(t *testing.T) {
 		}
 	}
 }
+
+func TestRunCLI_ProfileWriteErrorsFail(t *testing.T) {
+	bin := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64"})
+	missing := filepath.Join(t.TempDir(), "no", "such", "dir", "prof.out")
+	for _, flag := range []string{"--cpuprofile", "--memprofile"} {
+		var stdout, stderr strings.Builder
+		code := runCLI(t.Context(), []string{flag, missing, bin}, &stdout, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), "prof.out") {
+			t.Errorf("%s to a missing dir: code %d, stderr %q; want exit 1 naming the file", flag, code, stderr.String())
+		}
+	}
+}

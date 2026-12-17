@@ -166,7 +166,7 @@ func (c *cmdDiff) Setup(params clingy.Parameters) {
 	c.version = params.Flag("version", "print the module version and VCS revision", false,
 		clingy.Transform(strconv.ParseBool), clingy.Boolean).(bool)
 	c.cpuProf = params.Flag("cpuprofile", "write a CPU profile to this file", "", clingy.Advanced).(string)
-	c.memProf = params.Flag("memprofile", "write a heap profile to this file at exit", "", clingy.Advanced).(string)
+	c.memProf = params.Flag("memprofile", "write an allocation profile to this file at exit", "", clingy.Advanced).(string)
 
 	// old is optional only so that a bare --version parses; Execute
 	// requires it otherwise.
@@ -175,7 +175,7 @@ func (c *cmdDiff) Setup(params clingy.Parameters) {
 }
 
 // Execute runs the comparison and writes the report to stdout.
-func (c *cmdDiff) Execute(ctx context.Context) error {
+func (c *cmdDiff) Execute(ctx context.Context) (err error) {
 	if c.version {
 		fmt.Fprintln(clingy.Stdout(ctx), version())
 		return nil
@@ -210,27 +210,20 @@ func (c *cmdDiff) Execute(ctx context.Context) error {
 	if err := c.checkFlags(); err != nil {
 		return err
 	}
-	var err error
 	if c.pal, err = resolvePalette(c.color); err != nil {
 		return err
 	}
+	// Profile errors join the returned error, so a truncated profile
+	// fails the run.
 	if c.cpuProf != "" {
-		f, err := os.Create(c.cpuProf)
+		stop, err := startCPUProfile(c.cpuProf)
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		if err := pprof.StartCPUProfile(f); err != nil {
-			return err
-		}
-		defer pprof.StopCPUProfile()
+		defer func() { err = errors.Join(err, stop()) }()
 	}
 	if c.memProf != "" {
-		defer func() {
-			if err := writeHeapProfile(c.memProf); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-			}
-		}()
+		defer func() { err = errors.Join(err, writeAllocProfile(c.memProf)) }()
 	}
 
 	old, err := ixdiff.Open(c.oldPath)
@@ -342,17 +335,32 @@ func (c *cmdDiff) setFlags(names ...string) []string {
 	return set
 }
 
-// writeHeapProfile writes the heap profile to path after a collection,
-// so in-use figures reflect what the run retained; the allocation
-// totals are unaffected.
-func writeHeapProfile(path string) error {
+// startCPUProfile starts CPU profiling into path; stop ends it and
+// closes the file.
+func startCPUProfile(path string) (stop func() error, err error) {
+	f, err := os.Create(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := pprof.StartCPUProfile(f); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return func() error {
+		pprof.StopCPUProfile()
+		return f.Close()
+	}, nil
+}
+
+// writeAllocProfile writes the allocation profile to path. It runs
+// after the binaries are closed, so its in-use figures are close to
+// zero; the allocation totals cover the whole run.
+func writeAllocProfile(path string) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	runtime.GC()
-	return pprof.Lookup("allocs").WriteTo(f, 0)
+	return errors.Join(pprof.Lookup("allocs").WriteTo(f, 0), f.Close())
 }
 
 // writeAll appends a diff section for every function in the ranking

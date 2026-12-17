@@ -10,8 +10,6 @@ linters:
         - fmt.Fprint
         - fmt.Fprintf
         - fmt.Fprintln
-        # Deferred Close on read-only files has no actionable error.
-        - (*os.File).Close
-        - (*debug/elf.File).Close
+        # Deferred Close on read-only binaries has no actionable error.
         - (*github.com/loov/disasm/objfile.Binary).Close
         - (*github.com/loov/ixdiff/ixdiff.Binary).Close
