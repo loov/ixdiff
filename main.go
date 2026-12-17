@@ -301,14 +301,19 @@ func (c *cmdDiff) executeFuncs(w io.Writer, d *ixdiff.Diff, pairs []ixdiff.Pair)
 	if c.json {
 		return c.writeJSONFuncs(w, d, pairs)
 	}
+	// Resolve every name first so a typo fails before any output.
+	resolved := make([][]ixdiff.Pair, len(c.fns))
+	for i, name := range c.fns {
+		var err error
+		if resolved[i], err = matchFuncs(pairs, name); err != nil {
+			return err
+		}
+	}
 	for i, name := range c.fns {
 		if i > 0 {
 			fmt.Fprintln(w)
 		}
-		matches, err := matchFuncs(pairs, name)
-		if err != nil {
-			return err
-		}
+		matches := resolved[i]
 		if len(matches) > 1 {
 			fmt.Fprintf(w, "%q matches %d functions:\n", name, len(matches))
 			for _, p := range matches {

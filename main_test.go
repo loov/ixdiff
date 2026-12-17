@@ -162,3 +162,26 @@ func TestMatchFuncs_FindsRenamedFunctionsByOldName(t *testing.T) {
 		t.Errorf("matchFuncs(pkg.stalk) err = %v, want a pkg.stale suggestion", err)
 	}
 }
+
+func TestPipeline_UnknownFnPrintsNothing(t *testing.T) {
+	base := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64"})
+	noinline := testbin.Build(t, testbin.Config{GOOS: "linux", GOARCH: "amd64", GCFlags: "-l"})
+
+	for _, bins := range [][]string{{base, noinline}, {base}} {
+		var stdout strings.Builder
+		args := append([]string{"--fn", "main.main", "--fn", "no.such"}, bins...)
+		_, err := clingy.Environment{
+			Name:   "ixdiff",
+			Root:   new(cmdDiff),
+			Args:   args,
+			Stdout: &stdout,
+			Stderr: new(strings.Builder),
+		}.Run(t.Context(), nil)
+		if err == nil || !strings.Contains(err.Error(), `"no.such" not found`) {
+			t.Errorf("%d binaries: err = %v, want no.such not found", len(bins), err)
+		}
+		if stdout.Len() > 0 {
+			t.Errorf("%d binaries: printed before failing:\n%s", len(bins), stdout.String())
+		}
+	}
+}

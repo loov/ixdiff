@@ -95,14 +95,19 @@ func writeStats(w io.Writer, bin *ixdiff.Binary, top int) error {
 // a --fn flag in a single binary, resolving names like matchFuncs.
 func writeFuncListings(w io.Writer, bin *ixdiff.Binary, names []string) error {
 	funcs := bin.Funcs()
+	// Resolve every name first so a typo fails before any output.
+	resolved := make([][]*ixdiff.Func, len(names))
+	for i, name := range names {
+		var err error
+		if resolved[i], err = matchFuncNames(funcs, name); err != nil {
+			return err
+		}
+	}
 	for i, name := range names {
 		if i > 0 {
 			fmt.Fprintln(w)
 		}
-		matches, err := matchFuncNames(funcs, name)
-		if err != nil {
-			return err
-		}
+		matches := resolved[i]
 		if len(matches) > 1 {
 			fmt.Fprintf(w, "%q matches %d functions:\n", name, len(matches))
 			for _, f := range matches {
