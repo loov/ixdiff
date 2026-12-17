@@ -44,8 +44,9 @@ top 100 by size delta:
 ```
 
 "Relocations" counts functions whose bytes differ only because code or
-data moved; they are not real changes and are excluded from all
-statistics.
+data moved. They are reported as noise: their instruction, opcode,
+spill and stack-slot deltas are zero, and the package table leaves
+them out.
 
 Diff one function (`--fn` accepts substrings and suggests near
 misses; repeatable):
@@ -130,13 +131,19 @@ those are the differences an optimization comparison is looking for.
 ## Limitations
 
 - Instruction-level masking exists for amd64, arm64, arm (32-bit),
-  386, riscv64, loong64, s390x, ppc64/ppc64le, and wasm only; other
-  architectures (notably the mips family, which has no pure-Go
-  disassembler) are unsupported. On s390x, pc-relative data references
-  (`larl` and friends) are always masked rather than resolved to
-  symbol names, and the relocation-only fast path does not apply.
+  386, riscv64, loong64, s390x, ppc64/ppc64le, and wasm only. Other
+  architectures the disassembler reads (avr, riscv32, xtensa) are not
+  rejected but run without masking, so their diffs are noisy; those it
+  cannot read (notably the mips family, which has no pure-Go
+  disassembler) fail when a function needs disassembly.
+- The relocation-only fast path, which classifies byte differences
+  without disassembling, covers amd64, 386, arm64, arm, riscv64, and
+  loong64. Elsewhere every changed function is disassembled; the
+  result is the same, only slower.
+- On s390x, pc-relative data references (`larl` and friends) are
+  always masked rather than resolved to symbol names.
 - Non-Go binaries work only as well as their symbol tables; duplicate
-  static symbols (cgo) keep the last definition.
+  static symbols (cgo) keep the lowest-addressed definition.
 - The pclntab header magic list needs an update when a new Go release
   revs the format.
 
