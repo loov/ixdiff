@@ -174,8 +174,11 @@ func relocOnlyARM64(oldCode, newCode []byte, oldAddr, newAddr uint64,
 			}
 
 		case o&^armImm12 == w&^armImm12 && tracked&(1<<rn) != 0 &&
-			o&armLdStMask == armLdSt && o&armSIMD == 0:
-			scale := o >> 30
+			o&armLdStMask == armLdSt:
+			scale, ok := arm64LdStScale(o)
+			if !ok {
+				return false
+			}
 			if !sameData(oldPage[rn]+uint64(o>>10&0xFFF)<<scale, newPage[rn]+uint64(w>>10&0xFFF)<<scale,
 				oldData, newData) {
 				return false
@@ -248,6 +251,22 @@ func arm64WritesRt(word uint32) (writes, known bool) {
 		return true, word>>30 != 3 // PRFM (literal) unclassified
 	}
 	return false, false
+}
+
+// arm64LdStScale returns the log2 byte scale of the imm12 offset of an
+// unsigned-immediate load/store word. FP/SIMD forms (bit 26) take the
+// size from bits 31:30 widened by opc bit 23, giving 16 bytes for Q
+// registers. ok is false for unallocated encodings, which the full
+// path renders as raw bytes.
+func arm64LdStScale(word uint32) (scale uint32, ok bool) {
+	size, opc := word>>30, word>>22&3
+	if word&armSIMD != 0 {
+		if opc >= 2 {
+			return 4, size == 0
+		}
+		return size, true
+	}
+	return size, opc != 3 || size < 2
 }
 
 // riscv64 instruction encodings, per the RISC-V ISA manual. The opcode

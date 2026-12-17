@@ -260,6 +260,15 @@ func TestRelocOnly_AgreesWithFullPath(t *testing.T) {
 		add("arm64 cbz on page register before load", "arm64", code, code, o, n, false)
 		code = le32(arm64ADRP, arm64LDR, arm64MOVZ, arm64LDR2, arm64Ret)
 		add("arm64 page register overwritten", "arm64", code, code, same, sameNew, true)
+		code = le32(arm64ADRP, arm64FLDRD, arm64Ret)
+		add("arm64 float load from a different global", "arm64", code, code, o, n, false)
+		add("arm64 float load from the same global", "arm64", code, code, same, sameNew, true)
+		code = le32(arm64ADRP, arm64FLDRQ, arm64Ret)
+		add("arm64 vector load from the same global", "arm64", code, code, same, sameNew, true)
+		add("arm64 vector load from the same global at a shifted offset", "arm64",
+			code, le32(arm64ADRP, arm64FLDRQ+1<<10, arm64Ret),
+			image{text: 0x100000, data: sym("pkg.a", 0x110000, 128)},
+			image{text: 0x200000, data: sym("pkg.a", 0x210010, 128)}, true)
 	}
 
 	// riscv64: store and branch immediates occupy the rd field.
