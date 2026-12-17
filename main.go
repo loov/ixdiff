@@ -14,6 +14,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -38,17 +39,46 @@ func main() {
 	// SIGINT keeps its default handling: the comparison does not
 	// observe a context, so trapping the signal would only make Ctrl-C
 	// ignored until the run finishes.
+	os.Exit(runCLI(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// runCLI runs the command and returns the exit code. clingy prints
+// usage and argument errors to its stdout, so output written before
+// the command executes is held back and sent to stderr when parsing
+// failed; a redirected report then never receives usage text.
+func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var usage bytes.Buffer
+	out := &switchWriter{w: &usage}
 	ok, err := clingy.Environment{
-		Name: "ixdiff",
-		Root: new(cmdDiff),
-	}.Run(context.Background(), nil)
+		Name:   "ixdiff",
+		Root:   new(cmdDiff),
+		Args:   args,
+		Stdout: out,
+		Stderr: stderr,
+		Wrap: func(ctx context.Context, cmd clingy.Command) error {
+			out.w = stdout
+			return cmd.Execute(ctx)
+		},
+	}.Run(ctx, nil)
+	if ok {
+		fmt.Fprint(stdout, usage.String())
+	} else {
+		fmt.Fprint(stderr, usage.String())
+	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(stderr, err)
 	}
 	if !ok || err != nil {
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
+
+// switchWriter forwards writes to w, which can be replaced between
+// writes.
+type switchWriter struct{ w io.Writer }
+
+func (s *switchWriter) Write(p []byte) (int, error) { return s.w.Write(p) }
 
 // version reports the module version and VCS revision recorded in the
 // build info.

@@ -288,3 +288,32 @@ func TestCmdDiff_CheckFlags_RejectsIgnoredFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestRunCLI_UsageGoesToStderrOnlyOnError(t *testing.T) {
+	tests := []struct {
+		args              []string
+		wantCode          int
+		wantOut, wantErr  string
+		stdoutMustBeEmpty bool
+	}{
+		{args: []string{"-h"}, wantCode: 0, wantOut: "Usage:"},
+		{args: []string{"--top", "x", "a", "b"}, wantCode: 1, wantErr: "Usage:", stdoutMustBeEmpty: true},
+		{args: []string{"--sort", "bogus", "a", "b"}, wantCode: 1, wantErr: "unknown sort order", stdoutMustBeEmpty: true},
+	}
+	for _, tt := range tests {
+		var stdout, stderr strings.Builder
+		code := runCLI(t.Context(), tt.args, &stdout, &stderr)
+		if code != tt.wantCode {
+			t.Errorf("%q: exit code %d, want %d", tt.args, code, tt.wantCode)
+		}
+		if !strings.Contains(stdout.String(), tt.wantOut) {
+			t.Errorf("%q: stdout %q, want %q", tt.args, stdout.String(), tt.wantOut)
+		}
+		if !strings.Contains(stderr.String(), tt.wantErr) {
+			t.Errorf("%q: stderr %q, want %q", tt.args, stderr.String(), tt.wantErr)
+		}
+		if tt.stdoutMustBeEmpty && stdout.Len() > 0 {
+			t.Errorf("%q: stdout should be empty, got %q", tt.args, stdout.String())
+		}
+	}
+}
