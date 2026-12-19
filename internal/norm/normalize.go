@@ -332,7 +332,8 @@ func wasmNorm(in Inst, opts Options) (string, bool) {
 	if in.Op == "i32.const" || in.Op == "i64.const" {
 		arg := strings.TrimPrefix(in.Text, in.Op+" ")
 		if opts.IsAddr != nil {
-			if v, err := strconv.ParseUint(arg, 10, 64); err == nil && opts.IsAddr(v) {
+			// Go 1.28+ sets bit 63 on wasm PCs, so they print negative.
+			if v, err := strconv.ParseInt(arg, 10, 64); err == nil && opts.IsAddr(uint64(v)) {
 				return in.Op + " <addr>", true
 			}
 		}
